@@ -1,0 +1,17 @@
+# Dependencies & build outputs
+node_modules/
+Build/
+dist/
+
+# Local AI experiment weights, clones, superseded scripts & render previews
+scripts/hunyuan/
+scripts/modly/
+scripts/tripo/
+scripts/blender/previews_v2/
+scripts/blender/assemble_hunyuan_karts.py
+scripts/blender/build_karts.py
+
+# OS & logs
+*.log
+.DS_Store
+Thumbs.db

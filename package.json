@@ -1,0 +1,35 @@
+{
+  "name": "roguetemplateproject",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node scripts/sim-verify.mjs",
+    "build": "cross-env NODE_ENV=production webpack --progress",
+    "build:prod": "node scripts/build-prod.mjs",
+    "build:scene": "node scripts/build-pantai-scene.mjs",
+    "preview": "node scripts/preview-server.mjs"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@types/events": "^3.0.3",
+    "@types/three": "^0.185.4",
+    "cors": "^2.8.6",
+    "express": "^4.22.2",
+    "glob": "^7.2.3",
+    "mkcert": "^1.5.1",
+    "three": "^0.185.1",
+    "three-mesh-bvh": "^0.9.14"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "esbuild-loader": "^4.5.0",
+    "fork-ts-checker-webpack-plugin": "^9.1.0",
+    "tslib": "^2.8.1",
+    "typescript": "^5.9.3",
+    "webpack": "^5.109.2",
+    "webpack-cli": "^5.1.4",
+    "webpack-merge": "^6.0.1"
+  }
+}

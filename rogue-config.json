@@ -1,0 +1,11 @@
+{
+  "title": "Crash Bekicot",
+  "scenes": [
+    {
+      "name": "PulauBekicot",
+      "uuid": "45444f6d-4208-4740-b7a7-2ad6d246e6ff"
+    }
+  ],
+  "projectVersion": 33,
+  "useHttps": false
+}

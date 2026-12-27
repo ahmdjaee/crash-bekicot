@@ -1,0 +1,1403 @@
+// Custom Arcade Kart Physics & Rig Animator for Crash Bekicot (Rogue Engine, -Z forward convention)
+import * as THREE from "three";
+import { CharacterDef, ItemType, PhysicsTuning } from "./BekicotConfig";
+import { LaunchZone, TrackSplineData } from "./TrackSpline";
+
+export interface KartInput {
+  steer: number; // -1 (left) .. +1 (right)
+  gas: boolean;
+  brake: boolean;
+  drift: boolean;
+}
+
+export interface KartRigRefs {
+  root: THREE.Object3D;
+  bodyPivot: THREE.Object3D | null;
+  driverGroup: THREE.Object3D | null;
+  torsoPivot: THREE.Object3D | null;
+  shellPivot: THREE.Object3D | null;
+  steerWheelSpin: THREE.Object3D | null;
+  headRig: THREE.Object3D | null;
+  eyeStalkL: THREE.Object3D | null;
+  eyeStalkR: THREE.Object3D | null;
+  scarfTail: THREE.Object3D | null;
+  wheels: THREE.Object3D[];
+  frontSteerPivots: THREE.Object3D[];
+  flames: THREE.Mesh[];
+  shieldDome: THREE.Mesh | null;
+  blobShadow: THREE.Mesh | null;
+}
+
+export interface KartPhysicsCallbacks {
+  onBoost?: (kart: KartState, source: "drift" | "pad" | "trick" | "jump" | "start" | "item", tier?: number) => void;
+  onChargeTier?: (kart: KartState, tier: number) => void;
+  onJump?: (kart: KartState) => void;
+  onAirTrick?: (kart: KartState) => void;
+  onWallHit?: (kart: KartState, impactSpeed: number, hard?: boolean, nx?: number, nz?: number) => void;
+  onKartBump?: (a: KartState, b: KartState, impact: number, midX: number, midY: number, midZ: number, bash?: boolean) => void;
+  onDust?: (x: number, y: number, z: number, color: number, vx: number, vz: number) => void;
+  onSpark?: (x: number, y: number, z: number, color: number) => void;
+  onSkid?: (x: number, y: number, z: number, heading: number) => void;
+  onLand?: (kart: KartState, impactVy: number) => void;
+  onLandingRing?: (x: number, y: number, z: number, color: number) => void;
+  onLapComplete?: (kart: KartState, newLap: number) => void;
+}
+
+export interface KartState {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  char: CharacterDef;
+  rig: KartRigRefs;
+
+  // Spatial & motion (-Z local forward: fwd = (-sin heading, 0, -cos heading))
+  pos: THREE.Vector3;
+  heading: number;
+  speed: number;
+  lateral: number;
+  lastIdx: number;
+  prevIdx: number;
+
+  // Vertical / Ramp / Air Trick
+  gy: number;
+  worldY: number;
+  airY: number;
+  vy: number;
+  airTime: number;
+  grounded: boolean;
+  slope: number;
+  launchCd: number;
+  lzIn: LaunchZone | null;
+  airTricked: boolean;
+  trickSpin: number;
+
+  // Drift & Boost
+  drifting: boolean;
+  driftDir: number;
+  driftLockedDir: boolean;
+  lastSteerDir: number;
+  driftOffset: number;
+  driftYaw: number;
+  charge: number;
+  chargeLv: number;
+  hopT: number;
+  prevDriftInp: boolean;
+  boostTime: number;
+  boostPower: number;
+  padCd: number;
+
+  // Status & Items
+  spinTime: number;
+  spinDur: number;
+  spinDir: number;
+  spinKind: "oil" | "heavy" | "flood";
+  spinVisualYaw: number;
+  shieldTime: number;
+  item: ItemType | null;
+  roulette: number;
+  missileWarn: number;
+  wrongWay: boolean;
+  wrongWayTimer: number;
+  onIce: boolean;
+
+  // Collision / Suspension / Visual animation
+  hitWall: number;
+  wallSndT: number;
+  bumpCd: number;
+  bumpSnd: number;
+  bumpVx: number;
+  bumpVz: number;
+  suspY: number;
+  suspV: number;
+  roll: number;
+  rollV: number;
+  pitchV: number;
+  lean: number;
+  landSquash: number;
+  steerS: number;
+  wheelSpin: number;
+  skidT: number;
+  sqX: number;
+  sqY: number;
+  sqZ: number;
+  blinkT: number;
+  blinkOpenT: number;
+
+  // Expressive spring-driven character physics state (torso G-force, head inertia, floppy eyestalks!)
+  prevSpeed: number;
+  torsoPitch: number;
+  torsoPitchV: number;
+  torsoRoll: number;
+  torsoRollV: number;
+  torsoYaw: number;
+  stalkPitch: number;
+  stalkPitchV: number;
+  stalkRoll: number;
+  stalkRollV: number;
+  shellBounce: number;
+  shellBounceV: number;
+
+  // Race progress
+  lap: number;
+  halfPassed: boolean;
+  progress: number;
+  rank: number;
+  lapStartTime: number;
+  bestLap: number | null;
+  finishTime: number | null;
+
+  // AI fields
+  seed: number;
+  aiLane: number;
+  laneLap: number;
+  laneVar: number;
+  startDelay: number;
+  aiTop: number | null;
+  aiBoostMul: number;
+  aiDriftCd: number;
+  aiItemT: number;
+  errCd: number;
+  errT: number;
+}
+
+export function bindKartRig(root: THREE.Object3D): KartRigRefs {
+  const wheels: THREE.Object3D[] = [];
+  const frontSteerPivots: THREE.Object3D[] = [];
+  const flames: THREE.Mesh[] = [];
+  let shieldDome: THREE.Mesh | null = null;
+  let blobShadow: THREE.Mesh | null = null;
+
+  root.traverse((child) => {
+    if (child.name.startsWith("Wheel")) wheels.push(child);
+    if (child.name === "SteerFL" || child.name === "SteerFR") frontSteerPivots.push(child);
+    if (child.name.startsWith("ExhaustFlame") && child instanceof THREE.Mesh) {
+      flames.push(child);
+      child.visible = false;
+    }
+    if (child.name === "ShieldDome" && child instanceof THREE.Mesh) {
+      shieldDome = child;
+      child.visible = false;
+    }
+    if (child.name === "BlobShadow" && child instanceof THREE.Mesh) {
+      blobShadow = child;
+    }
+  });
+
+  // Ensure a translucent shield bubble exists on the kart rig (lightweight MeshBasicMaterial -> zero mid-race shader hitch!)
+  if (!shieldDome) {
+    const geo = new THREE.SphereGeometry(2.15, 16, 12);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    shieldDome = new THREE.Mesh(geo, mat);
+    shieldDome.name = "ShieldDome";
+    shieldDome.position.set(0, 1.15, 0);
+    shieldDome.visible = false;
+    root.add(shieldDome);
+  }
+
+  return {
+    root,
+    bodyPivot: root.getObjectByName("KartBodyPivot") ?? null,
+    driverGroup: root.getObjectByName("BekicotDriver") ?? null,
+    torsoPivot: root.getObjectByName("BekicotTorsoPivot") ?? null,
+    shellPivot: root.getObjectByName("BekicotShellPivot") ?? null,
+    steerWheelSpin: root.getObjectByName("SteerWheelSpin") ?? null,
+    headRig: root.getObjectByName("SnailHeadRig") ?? null,
+    eyeStalkL: root.getObjectByName("EyeStalkL") ?? null,
+    eyeStalkR: root.getObjectByName("EyeStalkR") ?? null,
+    scarfTail: (() => {
+      const s = root.getObjectByName("ScarfTail");
+      return s && !(s instanceof THREE.Mesh) ? s : null;
+    })(),
+    wheels,
+    frontSteerPivots,
+    flames,
+    shieldDome,
+    blobShadow,
+  };
+}
+
+export function createKartState(
+  id: string,
+  isPlayer: boolean,
+  char: CharacterDef,
+  root: THREE.Object3D
+): KartState {
+  const rig = bindKartRig(root);
+  return {
+    id,
+    name: char.name,
+    isPlayer,
+    char,
+    rig,
+    pos: new THREE.Vector3(),
+    heading: 0,
+    speed: 0,
+    lateral: 0,
+    lastIdx: 0,
+    prevIdx: 0,
+    gy: 0,
+    worldY: 0,
+    airY: 0,
+    vy: 0,
+    airTime: 0,
+    grounded: true,
+    slope: 0,
+    launchCd: 0,
+    lzIn: null,
+    airTricked: false,
+    trickSpin: 0,
+    drifting: false,
+    driftDir: 0,
+    driftLockedDir: false,
+    lastSteerDir: 1,
+    driftOffset: 0,
+    driftYaw: 0,
+    charge: 0,
+    chargeLv: 0,
+    hopT: 0,
+    prevDriftInp: false,
+    boostTime: 0,
+    boostPower: 0,
+    padCd: 0,
+    spinTime: 0,
+    spinDur: 0.85,
+    spinDir: 1,
+    spinKind: "oil",
+    spinVisualYaw: 0,
+    shieldTime: 0,
+    item: null,
+    roulette: 0,
+    missileWarn: 0,
+    wrongWay: false,
+    wrongWayTimer: 0,
+    onIce: false,
+    hitWall: 0,
+    wallSndT: 0,
+    bumpCd: 0,
+    bumpSnd: 0,
+    bumpVx: 0,
+    bumpVz: 0,
+    suspY: 0,
+    suspV: 0,
+    roll: 0,
+    rollV: 0,
+    pitchV: 0,
+    lean: 0,
+    landSquash: 0,
+    steerS: 0,
+    wheelSpin: 0,
+    skidT: 0,
+    sqX: 1,
+    sqY: 1,
+    sqZ: 1,
+    blinkT: 2.0 + Math.random() * 2.5,
+    blinkOpenT: 0,
+    prevSpeed: 0,
+    torsoPitch: 0,
+    torsoPitchV: 0,
+    torsoRoll: 0,
+    torsoRollV: 0,
+    torsoYaw: 0,
+    stalkPitch: 0,
+    stalkPitchV: 0,
+    stalkRoll: 0,
+    stalkRollV: 0,
+    shellBounce: 0,
+    shellBounceV: 0,
+    lap: 1,
+    halfPassed: false,
+    progress: 0,
+    rank: 1,
+    lapStartTime: 0,
+    bestLap: null,
+    finishTime: null,
+    seed: Math.random(),
+    aiLane: 0,
+    laneLap: -1,
+    laneVar: 0,
+    startDelay: 0,
+    aiTop: null,
+    aiBoostMul: 0.45,
+    aiDriftCd: 0,
+    aiItemT: 1.0,
+    errCd: 0,
+    errT: 0,
+  };
+}
+
+export function kartHitbox(k: KartState): { hw: number; hl: number; R: number } {
+  const s = k.char.scale || 1;
+  return { hw: 1.15 * s, hl: 1.75 * s, R: 1.38 * s };
+}
+
+export function kartBoxDist(k: KartState, x: number, z: number): { d: number; nx: number; nz: number } {
+  const h = kartHitbox(k);
+  const fx = -Math.sin(k.heading);
+  const fz = -Math.cos(k.heading);
+  const rx = Math.cos(k.heading);
+  const rz = -Math.sin(k.heading);
+  const dx = x - k.pos.x;
+  const dz = z - k.pos.z;
+  const lx = dx * rx + dz * rz;
+  const lz = dx * fx + dz * fz;
+  const cx = Math.max(-h.hw, Math.min(h.hw, lx));
+  const cz = Math.max(-h.hl, Math.min(h.hl, lz));
+  let ex = lx - cx;
+  let ez = lz - cz;
+  let d = Math.hypot(ex, ez);
+  if (d < 1e-6) {
+    const ox = h.hw - Math.abs(lx);
+    const oz = h.hl - Math.abs(lz);
+    if (ox < oz) {
+      ex = Math.sign(lx) || 1;
+      ez = 0;
+      d = -ox;
+    } else {
+      ex = 0;
+      ez = Math.sign(lz) || 1;
+      d = -oz;
+    }
+  } else {
+    ex /= d;
+    ez /= d;
+  }
+  return { d, nx: ex * rx + ez * fx, nz: ex * rz + ez * fz };
+}
+
+export function kartTouch(k: KartState, x: number, z: number, r: number): boolean {
+  return kartBoxDist(k, x, z).d < r;
+}
+
+export function placeKartOnGrid(k: KartState, track: TrackSplineData, slotIndex: number) {
+  const s = track.slot(slotIndex);
+  k.pos.copy(s.pos);
+  k.heading = s.heading;
+  k.gy = s.pos.y;
+  k.worldY = s.pos.y;
+  k.airY = 0;
+  k.vy = 0;
+  k.airTime = 0;
+  k.grounded = true;
+  k.slope = 0;
+  k.launchCd = 0;
+  k.lzIn = null;
+  k.airTricked = false;
+  k.trickSpin = 0;
+  k.drifting = false;
+  k.driftDir = 0;
+  k.driftLockedDir = false;
+  k.driftOffset = 0;
+  k.driftYaw = 0;
+  k.charge = 0;
+  k.chargeLv = 0;
+  k.hopT = 0;
+  k.prevDriftInp = false;
+  k.boostTime = 0;
+  k.boostPower = 0;
+  k.padCd = 0;
+  k.spinTime = 0;
+  k.spinDur = 0.85;
+  k.spinDir = 1;
+  k.spinKind = "oil";
+  k.spinVisualYaw = 0;
+  k.shieldTime = 0;
+  k.item = null;
+  k.roulette = 0;
+  k.missileWarn = 0;
+  k.wrongWay = false;
+  k.wrongWayTimer = 0;
+  k.onIce = false;
+  k.hitWall = 0;
+  k.wallSndT = 0;
+  k.bumpCd = 0;
+  k.bumpVx = 0;
+  k.bumpVz = 0;
+  k.suspY = 0;
+  k.suspV = 0;
+  k.roll = 0;
+  k.rollV = 0;
+  k.pitchV = 0;
+  k.lean = 0;
+  k.landSquash = 0;
+  k.steerS = 0;
+  k.prevSpeed = 0;
+  k.torsoPitch = 0;
+  k.torsoPitchV = 0;
+  k.torsoRoll = 0;
+  k.torsoRollV = 0;
+  k.torsoYaw = 0;
+  k.stalkPitch = 0;
+  k.stalkPitchV = 0;
+  k.stalkRoll = 0;
+  k.stalkRollV = 0;
+  k.shellBounce = 0;
+  k.shellBounceV = 0;
+  k.speed = 0;
+  k.lateral = 0;
+  k.lastIdx = s.idx;
+  k.prevIdx = s.idx;
+  k.lap = 1;
+  k.halfPassed = false;
+  k.progress = -(track.N - s.idx);
+  k.lapStartTime = 0;
+  k.bestLap = null;
+  k.finishTime = null;
+  k.aiTop = null;
+  k.aiDriftCd = 0;
+  k.aiItemT = 0.85 + k.seed * 0.7;
+  k.errCd = 0;
+  k.errT = 0;
+  k.sqX = 1;
+  k.sqY = 1;
+  k.sqZ = 1;
+
+  k.rig.root.rotation.order = "YXZ";
+  k.rig.root.position.copy(k.pos);
+  k.rig.root.rotation.set(0, k.heading, 0);
+  k.rig.root.scale.setScalar(k.char.scale);
+  if (k.rig.shieldDome) {
+    k.rig.shieldDome.visible = false;
+  }
+  for (const f of k.rig.flames) f.visible = false;
+}
+
+export function getChargeLevel(charge: number, tuning: PhysicsTuning): number {
+  if (charge >= tuning.chargeT3) return 3;
+  if (charge >= tuning.chargeT2) return 2;
+  if (charge >= tuning.chargeT1) return 1;
+  return 0;
+}
+
+export function stepKartPhysics(
+  k: KartState,
+  track: TrackSplineData,
+  rawInput: KartInput,
+  tuning: PhysicsTuning,
+  dt: number,
+  raceTime: number,
+  cb?: KartPhysicsCallbacks
+) {
+  if (k.finishTime !== null) {
+    k.speed = Math.max(0, k.speed - 20 * dt);
+  }
+
+  const spinning = k.spinTime > 0;
+  if (spinning) {
+    k.spinTime = Math.max(0, k.spinTime - dt);
+    k.drifting = false;
+    k.charge = 0;
+    k.chargeLv = 0;
+  }
+
+  if (k.hitWall > 0) k.hitWall = Math.max(0, k.hitWall - dt);
+  if (k.wallSndT > 0) k.wallSndT = Math.max(0, k.wallSndT - dt);
+  if (k.launchCd > 0) k.launchCd = Math.max(0, k.launchCd - dt);
+  if (k.padCd > 0) k.padCd = Math.max(0, k.padCd - dt);
+  if (k.shieldTime > 0) k.shieldTime = Math.max(0, k.shieldTime - dt);
+
+  // Boost state
+  const boosting = k.boostTime > 0;
+  if (boosting) k.boostTime = Math.max(0, k.boostTime - dt);
+
+  const stat = k.char.stat;
+  const baseTop = k.aiTop !== null ? k.aiTop : tuning.topSpeed * stat.topMul;
+  const topSpeed = baseTop + (boosting ? k.boostPower * (k.aiTop !== null ? k.aiBoostMul : 1) : 0);
+  const accel = tuning.accel * stat.accelMul + (boosting ? 18 : 0);
+
+  // Throttle & Brake
+  if (!spinning && k.finishTime === null) {
+    if (rawInput.brake) {
+      if (k.speed > 1) k.speed -= tuning.brake * dt;
+      else k.speed = Math.max(-9, k.speed - 18 * dt);
+    } else if (rawInput.gas) {
+      if (k.speed < 0) k.speed += accel * 2.5 * dt;
+      else if (k.speed < topSpeed) {
+        const r = k.speed / Math.max(topSpeed, 1);
+        k.speed = Math.min(topSpeed, k.speed + accel * (1 - 0.6 * r * r) * dt);
+      }
+    } else {
+      k.speed -= k.speed * 0.7 * dt;
+      if (Math.abs(k.speed) < 0.3) k.speed = 0;
+    }
+  } else if (spinning) {
+    k.speed += (5 - k.speed) * 2 * dt;
+  }
+
+  k.speed = Math.min(k.speed, topSpeed + 8);
+  if (k.speed > topSpeed) k.speed += (topSpeed - k.speed) * 0.8 * dt;
+
+  // Drift & Hop edge
+  const hopEdge = rawInput.drift && !k.prevDriftInp;
+  k.prevDriftInp = !!rawInput.drift;
+
+  if (Math.abs(rawInput.steer) > 0.12) k.lastSteerDir = Math.sign(rawInput.steer);
+  const wantDrift = !spinning && k.finishTime === null && rawInput.drift && k.speed > tuning.driftMinSpeed;
+  if (wantDrift && !k.drifting) {
+    k.drifting = true;
+    k.driftLockedDir = Math.abs(rawInput.steer) > 0.12;
+    k.driftDir = k.driftLockedDir ? Math.sign(rawInput.steer) : k.lastSteerDir || 1;
+    k.charge = 0;
+    k.chargeLv = 0;
+    k.hopT = 0.24;
+  }
+  if (k.drifting && !k.driftLockedDir && Math.abs(rawInput.steer) > 0.12) {
+    k.driftDir = Math.sign(rawInput.steer);
+    k.driftLockedDir = true;
+  }
+  if (k.drifting && (!rawInput.drift || k.speed < tuning.driftMinSpeed * 0.6 || spinning)) {
+    const lv = getChargeLevel(k.charge, tuning);
+    if (lv > 0 && !spinning) {
+      const tiers = [0, tuning.boostT1, tuning.boostT2, tuning.boostT3];
+      k.boostTime = Math.max(k.boostTime, tiers[lv]);
+      k.boostPower = tuning.boostPower + (lv === 3 ? 5 : 0);
+      cb?.onBoost?.(k, "drift", lv);
+    }
+    k.drifting = false;
+    k.charge = 0;
+    k.chargeLv = 0;
+  }
+  if (k.drifting) {
+    const counter = Math.sign(rawInput.steer) !== k.driftDir && Math.abs(rawInput.steer) > 0.1;
+    // Slippery ice doubles drift charge speed (classic Crash Bekicot Puncak Salju mechanic!)
+    k.charge += dt * (counter ? 1.5 : 0.95) * stat.chargeMul * (k.onIce ? 2.0 : 1.0);
+    const lv = getChargeLevel(k.charge, tuning);
+    if (lv > k.chargeLv) {
+      k.chargeLv = lv;
+      cb?.onChargeTier?.(k, lv);
+    }
+  }
+
+  // Smooth player keyboard steering ramp
+  let steer = rawInput.steer;
+  if (k.isPlayer) {
+    const rate = steer === 0 || Math.sign(steer) !== Math.sign(k.steerS) ? 16 : 10;
+    k.steerS += (steer - k.steerS) * Math.min(1, rate * dt);
+    if (Math.abs(k.steerS) < 0.01 && steer === 0) k.steerS = 0;
+    steer = k.steerS;
+  }
+
+  // Turning (steer+ = right -> heading decreases; slippery ice widens slides)
+  // Realistic skid/spinout: k.heading NEVER whips wildly at 9 rad/s (keeps camera anti-dizzy & kart pointing down track!)
+  const spdF = Math.min(1, Math.abs(k.speed) / 14);
+  let turnRate = tuning.turn * stat.turnMul * spdF * (1 - Math.min(0.35, (Math.abs(k.speed) / Math.max(topSpeed, 1)) * 0.35));
+  if (k.onIce) turnRate *= 1.24;
+  if (k.speed < 0) turnRate *= -1;
+  if (k.drifting) turnRate *= tuning.driftTurnMul;
+  const steerMul = !spinning ? 1.0 : k.spinKind === "oil" ? 0.28 : 0.14;
+  const deltaH = -steer * turnRate * steerMul * dt;
+  k.heading += deltaH;
+
+  // Realistic visual fishtail / damped spin yaw (decoupled from travel heading so recovery is crisp & natural!)
+  if (spinning) {
+    const dur = Math.max(0.15, k.spinDur);
+    const p = Math.max(0, Math.min(1, 1 - k.spinTime / dur));
+    if (k.spinKind === "oil") {
+      // Realistic rear-end hydroplane fishtail oversteer (±62 deg whip -> counter-whip -> smooth grip recovery!)
+      const env = Math.pow(1 - p, 0.85);
+      k.spinVisualYaw = Math.sin(p * Math.PI * 2.5) * env * 1.08 * k.spinDir;
+    } else if (k.spinKind === "flood") {
+      // Engine stall shudder without spinning
+      k.spinVisualYaw = Math.sin(p * Math.PI * 8) * (1 - p) * 0.08;
+    } else {
+      // Missile / Shield Bash: 1 clean eased 360-degree spin returning smoothly to 0° straight ahead!
+      const eased = 1 - Math.pow(1 - p, 2.2);
+      k.spinVisualYaw = eased * Math.PI * 2 * k.spinDir;
+    }
+  } else {
+    k.spinVisualYaw *= Math.max(0, 1 - 14 * dt);
+    if (Math.abs(k.spinVisualYaw) < 0.005) k.spinVisualYaw = 0;
+  }
+
+  // Drift lateral slip inertia
+  if (k.drifting && !spinning) {
+    k.driftOffset -= deltaH * 0.65;
+    if (k.hopT > 0 && Math.abs(steer) > 0.12) k.driftOffset += k.driftDir * 0.85 * dt;
+  }
+  const targetOffset = k.drifting ? steer * 0.42 : 0;
+  let grip = k.drifting ? tuning.gripDrift : tuning.grip;
+  if (k.onIce) grip = Math.min(grip, 2.2);
+  k.driftOffset += (targetOffset - k.driftOffset) * Math.min(1, grip * dt);
+  k.driftOffset = Math.max(-0.55, Math.min(0.55, k.driftOffset));
+
+  // Forward motion (-Z local forward) + elastic bump impulse
+  const moveDir = k.heading + k.driftOffset;
+  const mvx = -Math.sin(moveDir);
+  const mvz = -Math.cos(moveDir);
+  k.pos.x += (mvx * k.speed + k.bumpVx) * dt;
+  k.pos.z += (mvz * k.speed + k.bumpVz) * dt;
+  const bumpDecay = Math.max(0, 1 - 7.2 * dt);
+  k.bumpVx *= bumpDecay;
+  k.bumpVz *= bumpDecay;
+  if (Math.abs(k.bumpVx) < 0.05) k.bumpVx = 0;
+  if (Math.abs(k.bumpVz) < 0.05) k.bumpVz = 0;
+
+  // Track spatial query & wall boundaries
+  const q = track.nearest(k.pos.x, k.pos.z, k.lastIdx);
+  k.lastIdx = q.idx;
+  k.lateral = q.lateral;
+
+  const hb = kartHitbox(k);
+  const tg0 = track.tangents[q.idx];
+  const fwdX = -Math.sin(k.heading);
+  const fwdZ = -Math.cos(k.heading);
+  const cosA = Math.abs(fwdX * tg0.x + fwdZ * tg0.z);
+  const lim = track.half + 0.2 - Math.max(1.0, hb.hw * cosA + hb.hl * Math.sqrt(Math.max(0, 1 - cosA * cosA)));
+  if (Math.abs(q.lateral) > lim) {
+    const n = track.normals[q.idx];
+    const side = Math.sign(q.lateral);
+    k.pos.x -= n.x * (Math.abs(q.lateral) - lim) * side;
+    k.pos.z -= n.z * (Math.abs(q.lateral) - lim) * side;
+
+    const bDot = (k.bumpVx * n.x + k.bumpVz * n.z) * side;
+    if (bDot > 0) {
+      k.bumpVx -= n.x * side * bDot * 1.45;
+      k.bumpVz -= n.z * side * bDot * 1.45;
+    }
+
+    // Classic arcade wall collision: glancing scrape (sparks + smooth slide) vs hard bonk (elastic bounce + hop + recoil)!
+    const intoWallSpeed = Math.max(0, (mvx * n.x + mvz * n.z) * side * k.speed);
+    const totalSpd = Math.abs(k.speed);
+    const isHardBonk = intoWallSpeed > 9.5 || (cosA < 0.72 && totalSpd > 14);
+
+    if (totalSpd > 6 && k.hitWall <= 0) {
+      k.hitWall = isHardBonk ? 0.36 : 0.24;
+      const bounce = isHardBonk
+        ? Math.min(13.5, Math.max(5.5, intoWallSpeed * 0.72 + 3.2))
+        : Math.min(5.2, Math.max(2.2, intoWallSpeed * 0.4));
+      k.bumpVx -= n.x * side * bounce;
+      k.bumpVz -= n.z * side * bounce;
+
+      if (isHardBonk) {
+        // Hard bonk: snappy recoil hop, chassis squash, cancels active drift charge (classic risk-reward)
+        k.speed *= 1 - 0.32 * stat.wallMul;
+        if (k.grounded && k.speed > 7) {
+          k.grounded = false;
+          k.worldY = k.gy + 0.06;
+          k.vy = Math.min(4.6, 2.1 + intoWallSpeed * 0.11);
+        }
+        k.suspV -= 4.2;
+        k.landSquash = Math.min(0.24, 0.12 + intoWallSpeed * 0.008);
+        k.rollV += side * 3.8;
+        k.drifting = false;
+        k.charge = 0;
+        k.chargeLv = 0;
+        k.boostTime = Math.min(k.boostTime, 0.14);
+      } else {
+        // Glancing wall scrape: keeps forward flow with light scrub + sparks!
+        k.speed *= 1 - 0.14 * stat.wallMul;
+        k.suspV -= 1.6;
+        k.rollV += side * 1.9;
+      }
+      cb?.onWallHit?.(k, isHardBonk ? Math.max(totalSpd, intoWallSpeed * 1.4) : totalSpd * 0.55, isHardBonk, -n.x * side, -n.z * side);
+    } else {
+      k.speed *= 1 - Math.min(0.45, 1.35 * dt) * stat.wallMul;
+      if (totalSpd > 10 && Math.random() < 0.4) {
+        cb?.onSpark?.(k.pos.x + n.x * side * 0.9, k.worldY + 0.35, k.pos.z + n.z * side * 0.9, 0xffb703);
+      }
+    }
+    // Deflect nose smoothly back along the track tangent (+side = right wall -> turn left)
+    k.heading += side * (isHardBonk ? 2.4 : 1.55) * dt * Math.sign(k.speed || 1);
+  }
+
+  // Wrong-way detection
+  const facingTrack = fwdX * tg0.x + fwdZ * tg0.z;
+  if (k.speed > 5 && facingTrack < -0.35 && k.finishTime === null) {
+    k.wrongWayTimer += dt;
+    if (k.wrongWayTimer > 0.65) k.wrongWay = true;
+  } else {
+    k.wrongWayTimer = 0;
+    k.wrongWay = false;
+  }
+
+  // Smooth Catmull-Rom elevation & ski-jump ramp takeoff
+  const sg = track.sampleTrackGround(k.pos.x, k.pos.z, q.idx);
+  k.gy = sg.gy;
+  k.slope = sg.slope;
+
+  if (k.grounded) {
+    // Natural uphill drag / downhill push
+    k.speed -= k.slope * 26 * dt;
+
+    let lzIn: LaunchZone | null = null;
+    for (const z of track.launchZones) {
+      let delta = q.idx - z.idx;
+      if (delta > track.N / 2) delta -= track.N;
+      if (delta < -track.N / 2) delta += track.N;
+      if (delta >= 0 && delta <= 2) {
+        lzIn = z;
+        break;
+      }
+    }
+    if (lzIn && k.lzIn !== lzIn && k.speed > lzIn.minSpeed && k.launchCd <= 0 && !spinning) {
+      const speedFactor = Math.max(0, (k.speed - 12) / tuning.topSpeed);
+      const vLaunch = speedFactor * lzIn.height * 3.45;
+      if (vLaunch > 2.4) {
+        k.grounded = false;
+        k.worldY = k.gy + 0.08;
+        k.vy = Math.min(10.8, vLaunch);
+        k.airTime = 0;
+        k.launchCd = 0.75;
+        k.airTricked = false;
+        cb?.onJump?.(k);
+      }
+    }
+    k.lzIn = lzIn;
+  }
+
+  // Boost pads & Slippery Ice Zones
+  k.onIce = false;
+  if (k.grounded && track.iceZones.length > 0) {
+    for (const iz of track.iceZones) {
+      if (track.zoneHit(iz, k.pos.x, k.pos.z, 1.0)) {
+        k.onIce = true;
+        break;
+      }
+    }
+  }
+  if (k.padCd <= 0 && k.airY < 2.2) {
+    for (const pad of track.pads) {
+      if (track.zoneHit(pad, k.pos.x, k.pos.z, 1.1)) {
+        k.boostTime = Math.max(k.boostTime, 0.9);
+        k.boostPower = Math.max(k.boostPower, 14);
+        k.padCd = 1.0;
+        cb?.onBoost?.(k, "pad");
+        break;
+      }
+    }
+  }
+
+  // Prop circle colliders
+  for (const c of track.colliders) {
+    const cdx = k.pos.x - c.x;
+    const cdz = k.pos.z - c.z;
+    if (cdx * cdx + cdz * cdz > (c.r + 6) * (c.r + 6)) continue;
+    const bd = kartBoxDist(k, c.x, c.z);
+    if (bd.d < c.r) {
+      const push = c.r - bd.d;
+      k.pos.x -= bd.nx * push;
+      k.pos.z -= bd.nz * push;
+      if (Math.abs(k.speed) > 6 && k.hitWall <= 0) {
+        k.hitWall = 0.3;
+        k.speed *= 0.85;
+        k.suspV -= 2.2;
+        cb?.onWallHit?.(k, Math.abs(k.speed));
+      }
+    }
+  }
+
+  // Parabolic vertical airborne physics & Mid-Air Trick!
+  if (!k.grounded) {
+    k.airTime += dt;
+    if (hopEdge && !k.airTricked && k.airY > 0.45 && !spinning && k.finishTime === null) {
+      k.airTricked = true;
+      k.vy = Math.min(9.5, Math.max(k.vy + 2.2, 4.2));
+      k.trickSpin = Math.PI * 2;
+      cb?.onAirTrick?.(k);
+    }
+    if (k.trickSpin > 0) {
+      k.trickSpin = Math.max(0, k.trickSpin - Math.PI * 2 * 2.4 * dt);
+    }
+
+    k.worldY += k.vy * dt;
+    const grav = Math.abs(k.vy) < 2.8 ? 22.0 : k.vy > 0 ? 26.0 : 31.0;
+    k.vy -= grav * dt;
+    k.airY = k.worldY - k.gy;
+
+    if (k.airY > 0.7 && Math.abs(k.speed) > 16 && Math.random() < 0.22) {
+      cb?.onSpark?.(
+        k.pos.x - fwdX * 1.3,
+        k.worldY + 0.25,
+        k.pos.z - fwdZ * 1.3,
+        k.airTricked ? 0xffd23f : 0x88eeff
+      );
+    }
+
+    if (k.worldY <= k.gy && k.vy <= 0) {
+      const impactVy = -k.vy;
+      const totalAir = k.airTime;
+      const didTrick = k.airTricked;
+      k.worldY = k.gy;
+      k.airY = 0;
+      k.vy = 0;
+      k.airTime = 0;
+      k.grounded = true;
+      k.airTricked = false;
+      k.trickSpin = 0;
+      k.suspV -= Math.min(6.5, impactVy * 0.46);
+      k.landSquash = Math.min(0.26, impactVy * 0.022);
+
+      if (Math.abs(k.speed) > 6 && tuning.smoke > 0) {
+        for (let s = 0; s < 4; s++) {
+          cb?.onDust?.(k.pos.x, k.gy + 0.12, k.pos.z, track.def.dustColor, -fwdX * k.speed * 0.2, -fwdZ * k.speed * 0.2);
+        }
+      }
+      if (impactVy > 4.2) cb?.onLand?.(k, impactVy);
+
+      if ((totalAir >= 0.42 || didTrick) && !spinning && k.finishTime === null) {
+        const bigAir = totalAir >= 0.65 || didTrick;
+        const jbTime = Math.min(1.4, (didTrick ? 0.85 : 0.5) + Math.max(0, totalAir - 0.4) * 1.1);
+        const jbPow = didTrick ? 16 : bigAir ? 14 : 11;
+        if (jbTime > k.boostTime) {
+          k.boostTime = jbTime;
+          k.boostPower = Math.max(k.boostPower, jbPow);
+        }
+        cb?.onLandingRing?.(k.pos.x, k.gy + 0.08, k.pos.z, didTrick ? 0xffd23f : 0x33ddff);
+        cb?.onBoost?.(k, didTrick ? "trick" : "jump", bigAir ? 2 : 1);
+      }
+    }
+  } else {
+    k.worldY = k.gy;
+    k.airY = 0;
+    k.vy = 0;
+    k.trickSpin = 0;
+  }
+
+  // Hop arc & suspension oscillator
+  const wasHop = k.hopT > 0;
+  if (k.hopT > 0) k.hopT = Math.max(0, k.hopT - dt);
+  if (wasHop && k.hopT <= 0 && Math.abs(k.speed) > 6 && tuning.smoke > 0) {
+    for (let s = 0; s < 3; s++) {
+      cb?.onDust?.(k.pos.x, k.gy + 0.1, k.pos.z, track.def.dustColor, -fwdX * k.speed * 0.2, -fwdZ * k.speed * 0.2);
+    }
+  }
+  const hopArc = k.hopT > 0 ? Math.sin(((0.24 - k.hopT) / 0.24) * Math.PI) * 0.72 : 0;
+  const hopY = k.airY + hopArc;
+
+  k.suspV += (-k.suspY * 150 - k.suspV * 14) * dt;
+  k.suspY = Math.max(-0.24, Math.min(0.24, k.suspY + k.suspV * dt));
+  if (k.landSquash > 0) k.landSquash = Math.max(0, k.landSquash - 1.6 * dt);
+
+  k.rollV += (-k.roll * 135 - k.rollV * 11) * dt;
+  k.roll = Math.max(-0.34, Math.min(0.34, k.roll + k.rollV * dt));
+
+  // Progress & lap tracking
+  const prev = k.prevIdx;
+  k.prevIdx = q.idx;
+  const crossed = prev > track.N * 0.8 && q.idx < track.N * 0.2;
+  const crossedBack = prev < track.N * 0.2 && q.idx > track.N * 0.8;
+  if (crossed && k.halfPassed && k.finishTime === null) {
+    const lapDur = raceTime - k.lapStartTime;
+    if (lapDur > 4 && (k.bestLap === null || lapDur < k.bestLap)) {
+      k.bestLap = lapDur;
+    }
+    k.lapStartTime = raceTime;
+    k.lap++;
+    k.halfPassed = false;
+    cb?.onLapComplete?.(k, k.lap);
+  }
+  if (crossedBack) k.halfPassed = false;
+  if (q.idx > track.N * 0.35 && q.idx < track.N * 0.65) k.halfPassed = true;
+  k.progress = (k.lap - 1) * track.N + q.idx;
+  if (k.lap === 1 && !k.halfPassed && q.idx > track.N * 0.5) {
+    k.progress = q.idx - track.N;
+  }
+
+  // Sync visual 3D rig
+  syncKartVisuals(k, track, steer, rawInput.gas, rawInput.brake, boosting, spinning, hopArc, hopY, moveDir, tuning, dt, raceTime, cb);
+}
+
+function syncKartVisuals(
+  k: KartState,
+  track: TrackSplineData,
+  steer: number,
+  gas: boolean,
+  brake: boolean,
+  boosting: boolean,
+  spinning: boolean,
+  hopArc: number,
+  hopY: number,
+  moveDir: number,
+  tuning: PhysicsTuning,
+  dt: number,
+  raceTime: number,
+  cb?: KartPhysicsCallbacks
+) {
+  const rig = k.rig;
+  const root = rig.root;
+  root.rotation.order = "YXZ";
+  root.position.set(k.pos.x, k.worldY + hopArc + k.suspY * 0.55, k.pos.z);
+
+  // Visual drift slip angle + realistic decoupled fishtail/spin yaw
+  const targetYaw = k.drifting ? -(k.driftDir * 0.28 + steer * 0.18) : 0;
+  const yawRate = k.drifting ? (k.hopT > 0 ? 14.0 : 7.5) : 9.5;
+  k.driftYaw += (targetYaw - k.driftYaw) * Math.min(1, yawRate * dt);
+  const bodyHeading = k.heading + k.driftYaw + k.spinVisualYaw;
+  root.rotation.y = bodyHeading + k.trickSpin;
+
+  // Body roll into turns + collision spring roll
+  const spdLean = Math.min(1, Math.abs(k.speed) / 22);
+  const leanWant = -steer * spdLean * (k.drifting ? 0.10 : 0.065) * (k.grounded ? 1 : 0.4);
+  k.lean += (leanWant - k.lean) * Math.min(1, 10 * dt);
+  root.rotation.z = k.lean + k.roll * 0.55;
+
+  // Surface / flight pitch (+X rotation tilts -Z nose UP!)
+  let targetPitch: number;
+  if (k.grounded) {
+    const accelPitch = boosting ? 0.055 : Math.min(0.03, k.speed * 0.0009);
+    targetPitch = Math.max(-0.36, Math.min(0.36, Math.atan(k.slope) * 1.1)) + accelPitch;
+    k.pitchV += (targetPitch - k.pitchV) * Math.min(1, 12 * dt);
+  } else {
+    const flightAngle = Math.atan2(k.vy, Math.max(15, Math.abs(k.speed))) * 1.12;
+    targetPitch = Math.max(-0.35, Math.min(0.42, flightAngle));
+    k.pitchV += (targetPitch - k.pitchV) * Math.min(1, 8.5 * dt);
+  }
+  root.rotation.x = k.pitchV;
+
+  // Subtle road vibration on chassis
+  const spdNorm = Math.min(1.4, Math.abs(k.speed) / Math.max(tuning.topSpeed, 1));
+  if (rig.bodyPivot) {
+    rig.bodyPivot.position.y = k.grounded ? Math.sin(raceTime * 28 + k.seed * 6) * 0.01 * spdNorm : 0;
+  }
+
+  // Wheels & counter-steering
+  k.wheelSpin -= k.speed * dt * 2.35;
+  for (const w of rig.wheels) w.rotation.x = k.wheelSpin;
+  const fSteer = k.drifting ? -steer * 0.30 - k.driftYaw * 0.55 : -steer * 0.44;
+  const clampedSteer = Math.max(-0.58, Math.min(0.58, fSteer));
+  for (const pv of rig.frontSteerPivots) pv.rotation.y = clampedSteer;
+
+  // Exhaust flames colored by drift tier / boost
+  const flameActive = boosting || (k.drifting && k.chargeLv > 0);
+  const flameColor =
+    k.chargeLv === 3 ? 0xc26bff : k.chargeLv === 2 ? 0xff9f1c : k.chargeLv === 1 ? 0x38bdf8 : k.char.flameHex;
+  for (const flame of rig.flames) {
+    flame.visible = flameActive;
+    if (flameActive) {
+      const s = 0.85 + Math.sin(raceTime * 48) * 0.25 + (boosting ? 0.55 : 0.15 * k.chargeLv);
+      flame.scale.set(1, s, 1);
+      const mat = flame.material;
+      if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshBasicMaterial) {
+        mat.color.setHex(flameColor);
+        if ("emissive" in mat && mat.emissive) mat.emissive.setHex(flameColor);
+      }
+    }
+  }
+
+  // Shield energy dome
+  if (rig.shieldDome) {
+    const mat = rig.shieldDome.material as THREE.MeshBasicMaterial;
+    const wantOp = k.shieldTime > 0 ? (k.shieldTime < 1.5 ? 0.15 + Math.abs(Math.sin(raceTime * 14)) * 0.18 : 0.28) : 0;
+    mat.opacity += (wantOp - mat.opacity) * Math.min(1, 10 * dt);
+    rig.shieldDome.visible = mat.opacity > 0.02;
+    if (rig.shieldDome.visible) {
+      rig.shieldDome.rotation.y += dt * 1.8;
+    }
+  }
+
+  // Living, expressive arcade-racer character physics (leaning into corners, G-force torso/shell bounce,
+  // apex head look-in, rotating steering wheel, and 2nd-order spring-damper floppy eye stalks!)
+  const accelGs = Math.max(-45, Math.min(45, (k.speed - k.prevSpeed) / Math.max(dt, 0.008)));
+  k.prevSpeed = k.speed;
+
+  // Steering wheel spins cleanly around its tilted column axis matching steering / drift counter-steer!
+  if (rig.steerWheelSpin) {
+    const swTarget = k.drifting ? -steer * 0.62 - k.driftDir * 0.28 : -steer * 0.78;
+    rig.steerWheelSpin.rotation.z += (swTarget - rig.steerWheelSpin.rotation.z) * Math.min(1, 14 * dt);
+  }
+
+  // Spring-driven upper-body torso lean & G-force pitch!
+  const turnIntensity = k.drifting ? k.driftDir * 0.58 + steer * 0.52 : steer * 0.78;
+  const speedScale = 0.40 + Math.min(1, spdNorm) * 0.60;
+  const victoryBounce = k.finishTime !== null && k.rank === 1 ? Math.sin(raceTime * 9.5) * 0.14 : 0;
+
+  // Roll INTO turns (steer+ = right -> negative Z leans +Y upper body right!)
+  let wantTorsoRoll = -turnIntensity * 0.36 * speedScale + k.roll * 0.45 + victoryBounce;
+  if (spinning && k.spinKind === "oil") {
+    wantTorsoRoll += Math.sin(raceTime * 18) * 0.28;
+  }
+  // Pitch BACK into seat on acceleration/boost (+X tilts top toward +Z back), lunge FORWARD on brake/wall bonk (-X)!
+  let wantTorsoPitch =
+    (boosting ? 0.24 : 0) +
+    Math.max(-0.14, Math.min(0.16, accelGs * 0.006)) -
+    (brake && k.speed > 5 ? 0.16 : 0) -
+    (k.hitWall > 0.08 ? 0.26 : 0) +
+    (!k.grounded ? Math.max(-0.18, Math.min(0.18, -k.vy * 0.015)) : 0);
+  if (k.landSquash > 0.04) wantTorsoPitch -= k.landSquash * 0.65;
+
+  // 2nd-order damped spring integration for juicy overshoot & natural body weight!
+  const tStiff = 68;
+  const tDamp = 9.5;
+  k.torsoRollV += ((wantTorsoRoll - k.torsoRoll) * tStiff - k.torsoRollV * tDamp) * dt;
+  k.torsoRoll = Math.max(-0.54, Math.min(0.54, k.torsoRoll + k.torsoRollV * dt));
+
+  k.torsoPitchV += ((wantTorsoPitch - k.torsoPitch) * tStiff - k.torsoPitchV * tDamp) * dt;
+  k.torsoPitch = Math.max(-0.42, Math.min(0.40, k.torsoPitch + k.torsoPitchV * dt));
+
+  const wantTorsoYaw = -turnIntensity * 0.22 * speedScale;
+  k.torsoYaw += (wantTorsoYaw - k.torsoYaw) * Math.min(1, 10 * dt);
+
+  if (rig.torsoPivot) {
+    rig.torsoPivot.rotation.order = "YXZ";
+    rig.torsoPivot.rotation.z = k.torsoRoll;
+    rig.torsoPivot.rotation.x = k.torsoPitch;
+    rig.torsoPivot.rotation.y = k.torsoYaw;
+  }
+
+  // Subtle breathing + landing bounce on whole driver base
+  if (rig.driverGroup) {
+    const breath = Math.sin(raceTime * 2.8 + k.seed * 5) * 0.016;
+    const winHop = k.finishTime !== null && k.rank === 1 ? Math.abs(Math.sin(raceTime * 7.5)) * 0.08 : 0;
+    const bounceY = Math.max(-0.07, Math.min(0.08, k.suspY * 0.22 - k.landSquash * 0.14)) + winHop;
+    rig.driverGroup.position.y = 0.50 + bounceY;
+    rig.driverGroup.scale.set(1 + breath, 1 - breath * 0.6, 1 + breath);
+  }
+
+  // Coiled #7 shell inertial weight bounce & counter-tilt (visible right in front of the chase camera!)
+  const wantShellBounce = -k.suspY * 0.42 + k.landSquash * 0.55 + (boosting ? 0.10 : 0);
+  k.shellBounceV += ((wantShellBounce - k.shellBounce) * 85 - k.shellBounceV * 9.0) * dt;
+  k.shellBounce = Math.max(-0.22, Math.min(0.24, k.shellBounce + k.shellBounceV * dt));
+  if (rig.shellPivot) {
+    rig.shellPivot.rotation.x = k.shellBounce + k.torsoPitch * 0.35;
+    rig.shellPivot.rotation.z = k.torsoRoll * 0.45;
+  }
+
+  // Expressive Head Rig: looks actively INTO corners & drift apex, nods on bumps, glances around when idle!
+  if (rig.headRig) {
+    rig.headRig.rotation.order = "YXZ";
+    const idleGlance = spdNorm < 0.08 ? Math.sin(raceTime * 1.15 + k.seed * 11) * 0.22 : 0;
+    const headYawTarget = -turnIntensity * 0.46 * speedScale + idleGlance;
+    const headPitchTarget =
+      (boosting ? 0.12 : 0) +
+      (!k.grounded && k.airTricked ? 0.22 : 0) -
+      (k.hitWall > 0.08 ? 0.20 : 0) +
+      Math.sin(raceTime * 3.4 + k.seed * 4) * 0.025 +
+      k.suspY * 0.28;
+    const headRollTarget = -turnIntensity * 0.20 * speedScale + (spinning ? Math.sin(raceTime * 22) * 0.18 : 0);
+
+    rig.headRig.rotation.y += (headYawTarget - rig.headRig.rotation.y) * Math.min(1, 10 * dt);
+    rig.headRig.rotation.x += (headPitchTarget - rig.headRig.rotation.x) * Math.min(1, 9 * dt);
+    rig.headRig.rotation.z += (headRollTarget - rig.headRig.rotation.z) * Math.min(1, 10 * dt);
+  }
+
+  // 2nd-Order Spring-Damper Floppy Eye Stalks (bend back in wind, whip with centrifugal turn G-force, boing on bumps!)
+  const wantStalkPitch =
+    spdNorm * 0.24 +
+    (boosting ? 0.28 : 0) +
+    Math.max(-0.18, Math.min(0.24, accelGs * 0.012)) +
+    (!k.grounded ? Math.max(-0.28, Math.min(0.28, k.vy * 0.028)) : 0) -
+    (k.hitWall > 0.08 ? 0.38 : 0) -
+    k.landSquash * 0.85;
+  // Centrifugal force flings eyestalks slightly OUTWARD on sharp turns, plus lively spring rebound!
+  const wantStalkRoll =
+    turnIntensity * 0.34 * speedScale -
+    k.roll * 0.55 +
+    (spinning ? Math.sin(raceTime * 24) * 0.42 : 0);
+
+  const sStiff = 74;
+  const sDamp = 6.2; // lively springy bounce!
+  k.stalkPitchV += ((wantStalkPitch - k.stalkPitch) * sStiff - k.stalkPitchV * sDamp) * dt;
+  k.stalkPitch = Math.max(-0.58, Math.min(0.62, k.stalkPitch + k.stalkPitchV * dt));
+  k.stalkRollV += ((wantStalkRoll - k.stalkRoll) * sStiff - k.stalkRollV * sDamp) * dt;
+  k.stalkRoll = Math.max(-0.62, Math.min(0.62, k.stalkRoll + k.stalkRollV * dt));
+
+  const flutterAmt = 0.03 + spdNorm * 0.07 + (boosting ? 0.07 : 0);
+  if (rig.eyeStalkL) {
+    rig.eyeStalkL.rotation.x = k.stalkPitch + Math.sin(raceTime * (6.5 + spdNorm * 14) + k.seed * 7) * flutterAmt;
+    rig.eyeStalkL.rotation.z = k.stalkRoll + Math.cos(raceTime * (5.2 + spdNorm * 10) + k.seed * 3) * (flutterAmt * 0.7);
+  }
+  if (rig.eyeStalkR) {
+    rig.eyeStalkR.rotation.x = k.stalkPitch * 0.94 + Math.cos(raceTime * (6.9 + spdNorm * 14) + k.seed * 7) * flutterAmt;
+    rig.eyeStalkR.rotation.z = k.stalkRoll * 0.94 - Math.sin(raceTime * (5.6 + spdNorm * 10) + k.seed * 3) * (flutterAmt * 0.7);
+  }
+  if (rig.scarfTail) {
+    const flutter = Math.sin(raceTime * (10 + spdNorm * 18)) * (0.08 + spdNorm * 0.22);
+    rig.scarfTail.rotation.x = -0.15 + spdNorm * 0.28 + flutter * 0.5;
+    rig.scarfTail.rotation.y = 0.22 + steer * 0.35 + flutter;
+  }
+
+  // Squash & stretch
+  const bs = k.char.scale;
+  let sx = 1, sy = 1, sz = 1;
+  if (boosting) { sx = 0.96; sy = 0.95; sz = 1.09; }
+  if (k.hitWall > 0.15) { sx = 1.11; sy = 0.80; sz = 0.91; }
+  else if (k.landSquash > 0.02) {
+    sx = 1 + k.landSquash * 0.55;
+    sy = 1 - k.landSquash * 0.72;
+    sz = 1 + k.landSquash * 0.35;
+  } else if (!k.grounded) {
+    const stretch = Math.min(0.13, Math.abs(k.vy) * 0.014);
+    sx = 1 - stretch * 0.35;
+    sy = 1 + stretch;
+    sz = 1 - stretch * 0.3;
+  } else if (k.hopT > 0) {
+    sy = 1.07;
+  }
+  const kk = Math.min(1, 12 * dt);
+  k.sqX += (sx - k.sqX) * kk;
+  k.sqY += (sy - k.sqY) * kk;
+  k.sqZ += (sz - k.sqZ) * kk;
+  root.scale.set(bs * k.sqX, bs * k.sqY, bs * k.sqZ);
+
+  // Grounded shadow follows terrain beneath jumping kart
+  if (rig.blobShadow) {
+    rig.blobShadow.position.set(0, (k.gy - root.position.y) + 0.06, 0);
+    const hs = 1 + Math.max(0, hopY) * 0.14;
+    rig.blobShadow.scale.set(hs, hs, 1);
+    const bm = rig.blobShadow.material as THREE.MeshBasicMaterial;
+    bm.opacity = Math.max(0.08, 0.38 / (1 + Math.max(0, hopY) * 0.55));
+  }
+
+  // Tire sparks, dust, and skid marks
+  const fx = -Math.sin(bodyHeading);
+  const fz = -Math.cos(bodyHeading);
+  const rx = Math.cos(bodyHeading);
+  const rz = -Math.sin(bodyHeading);
+  const mvx = -Math.sin(moveDir);
+  const mvz = -Math.cos(moveDir);
+  const yTire = k.worldY + 0.06;
+  const rlx = k.pos.x - fx * 1.12 * bs - rx * 1.02 * bs;
+  const rlz = k.pos.z - fz * 1.12 * bs - rz * 1.02 * bs;
+  const rrx = k.pos.x - fx * 1.12 * bs + rx * 1.02 * bs;
+  const rrz = k.pos.z - fz * 1.12 * bs + rz * 1.02 * bs;
+  const bvx = -mvx * k.speed * 0.25;
+  const bvz = -mvz * k.speed * 0.25;
+
+  if (k.grounded && ((k.drifting && k.hopT <= 0) || (spinning && k.spinKind === "oil")) && Math.abs(k.speed) > 8) {
+    if (k.drifting) {
+      const bigSlide = Math.abs(k.driftYaw) > 0.18;
+      if (Math.random() < (bigSlide ? 0.42 : 0.18)) {
+        const sparkC = k.chargeLv === 3 ? 0xc26bff : k.chargeLv === 2 ? 0xff9f1c : k.chargeLv === 1 ? 0x38bdf8 : track.def.dustColor;
+        const useL = Math.random() < 0.5;
+        cb?.onSpark?.(useL ? rlx : rrx, yTire + 0.12, useL ? rlz : rrz, sparkC);
+      }
+    }
+    if (tuning.smoke > 0 && Math.random() < 0.22 * tuning.smoke) {
+      const useR = k.drifting ? k.driftDir > 0 : Math.random() < 0.5;
+      cb?.onDust?.(useR ? rrx : rlx, yTire + 0.08, useR ? rrz : rlz, spinning ? 0x334155 : track.def.dustColor, bvx * 0.6, bvz * 0.6);
+    }
+    k.skidT += dt;
+    if (k.skidT > 0.055) {
+      k.skidT = 0;
+      cb?.onSkid?.(rlx, k.gy + 0.04, rlz, moveDir);
+      cb?.onSkid?.(rrx, k.gy + 0.04, rrz, moveDir);
+    }
+  }
+  if (k.grounded && tuning.smoke > 0 && !k.drifting && Math.abs(k.speed) > 24 && Math.random() < 0.05 * tuning.smoke) {
+    cb?.onDust?.(k.pos.x - fx * 1.25, yTire + 0.08, k.pos.z - fz * 1.25, track.def.dustColor, bvx, bvz);
+  }
+  if (k.grounded && tuning.smoke > 0 && !spinning && k.finishTime === null && gas && k.speed >= 0 && k.speed < 8 && Math.random() < 0.25 * tuning.smoke) {
+    const useL = Math.random() < 0.5;
+    cb?.onDust?.(useL ? rlx : rrx, yTire + 0.08, useL ? rlz : rrz, track.def.dustColor, bvx, bvz);
+  }
+  if (k.grounded && !spinning && brake && k.speed > 20 && Math.random() < 0.2) {
+    const useL = Math.random() < 0.5;
+    cb?.onSpark?.(useL ? rlx : rrx, yTire + 0.1, useL ? rlz : rrz, 0xdddddd);
+  }
+  if (boosting && Math.random() < 0.18) {
+    cb?.onSpark?.(k.pos.x - fx * 1.45, yTire + 0.25, k.pos.z - fz * 1.45, k.char.boostHex);
+  }
+}
+
+export function animateIdleDriver(k: KartState, elapsed: number, revving = 0) {
+  const rig = k.rig;
+  const s = k.seed * 7;
+  const breath = Math.sin(elapsed * 2.8 + s) * 0.018;
+  const vibe = revving > 0 ? Math.sin(elapsed * 42 + s) * 0.014 : 0;
+  if (rig.driverGroup) {
+    rig.driverGroup.position.y = 0.50 + vibe * 0.6;
+    rig.driverGroup.scale.set(1 + breath, 1 - breath * 0.6, 1 + breath);
+  }
+  if (rig.torsoPivot) {
+    rig.torsoPivot.rotation.order = "YXZ";
+    rig.torsoPivot.rotation.x = revving * 0.14 + Math.sin(elapsed * 2.2 + s) * 0.03;
+    rig.torsoPivot.rotation.z = Math.sin(elapsed * 1.4 + s) * 0.055;
+    rig.torsoPivot.rotation.y = Math.sin(elapsed * 1.1 + s) * 0.06;
+  }
+  if (rig.headRig) {
+    rig.headRig.rotation.order = "YXZ";
+    rig.headRig.rotation.y = Math.sin(elapsed * 1.25 + s * 1.3) * 0.24;
+    rig.headRig.rotation.x = revving * 0.08 + Math.sin(elapsed * 2.6 + s) * 0.04;
+    rig.headRig.rotation.z = Math.cos(elapsed * 1.35 + s) * 0.07;
+  }
+  if (rig.eyeStalkL) {
+    rig.eyeStalkL.rotation.x = revving * 0.16 + Math.sin(elapsed * 3.8 + s) * 0.07;
+    rig.eyeStalkL.rotation.z = Math.cos(elapsed * 2.7 + s) * 0.09;
+  }
+  if (rig.eyeStalkR) {
+    rig.eyeStalkR.rotation.x = revving * 0.15 + Math.cos(elapsed * 4.1 + s) * 0.07;
+    rig.eyeStalkR.rotation.z = -Math.sin(elapsed * 2.9 + s) * 0.09;
+  }
+  if (rig.shellPivot) {
+    rig.shellPivot.rotation.x = vibe * 2.2 + Math.sin(elapsed * 2.8 + s) * 0.025;
+  }
+  if (rig.bodyPivot) {
+    rig.bodyPivot.position.y = vibe;
+  }
+}
+
+export function resolveKartCollisions(
+  racers: KartState[],
+  dt: number,
+  raceTime: number,
+  cb?: KartPhysicsCallbacks
+) {
+  if (racers.length < 2) return;
+  for (let i = 0; i < racers.length; i++) {
+    for (let j = i + 1; j < racers.length; j++) {
+      const a = racers[i];
+      const b = racers[j];
+      if (a.finishTime !== null || b.finishTime !== null) continue;
+      if (a.bumpCd > 0) a.bumpCd = Math.max(0, a.bumpCd - dt);
+      if (b.bumpCd > 0) b.bumpCd = Math.max(0, b.bumpCd - dt);
+
+      if (Math.abs(a.worldY - b.worldY) > 2.2) continue;
+
+      const minD = kartHitbox(a).R + kartHitbox(b).R;
+      const dx = b.pos.x - a.pos.x;
+      const dz = b.pos.z - a.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= minD * minD || d2 < 0.0001) continue;
+
+      const d = Math.sqrt(d2);
+      const nx = dx / d;
+      const nz = dz / d;
+      const overlap = minD - d;
+
+      let mA = (a.char.mass || 1) / Math.max(0.6, a.char.stat.wallMul);
+      let mB = (b.char.mass || 1) / Math.max(0.6, b.char.stat.wallMul);
+      if (a.boostTime > 0 && b.boostTime <= 0) mA *= 1.65;
+      else if (b.boostTime > 0 && a.boostTime <= 0) mB *= 1.65;
+      if (a.shieldTime > 0 && b.shieldTime <= 0) mA *= 2.0;
+      else if (b.shieldTime > 0 && a.shieldTime <= 0) mB *= 2.0;
+      const shareA = mB / (mA + mB);
+      const shareB = mA / (mA + mB);
+
+      const softPush = overlap * 0.72;
+      a.pos.x -= nx * softPush * shareA;
+      a.pos.z -= nz * softPush * shareA;
+      b.pos.x += nx * softPush * shareB;
+      b.pos.z += nz * softPush * shareB;
+
+      const dirA = a.heading + a.driftOffset;
+      const dirB = b.heading + b.driftOffset;
+      const avx = -Math.sin(dirA) * a.speed + a.bumpVx;
+      const avz = -Math.cos(dirA) * a.speed + a.bumpVz;
+      const bvx = -Math.sin(dirB) * b.speed + b.bumpVx;
+      const bvz = -Math.cos(dirB) * b.speed + b.bumpVz;
+      const relN = (bvx - avx) * nx + (bvz - avz) * nz;
+
+      if (relN < 1.8 && (a.bumpCd <= 0 || b.bumpCd <= 0)) {
+        const inA = a.bumpVx * nx + a.bumpVz * nz;
+        if (inA > 0) {
+          a.bumpVx -= nx * inA;
+          a.bumpVz -= nz * inA;
+        }
+        const inB = b.bumpVx * nx + b.bumpVz * nz;
+        if (inB < 0) {
+          b.bumpVx -= nx * inB;
+          b.bumpVz -= nz * inB;
+        }
+
+        const vClose = Math.max(0, -relN);
+        const imp = Math.min(18.5, Math.max(8.8, vClose * 1.48 + overlap * 6.2));
+        a.bumpVx = Math.max(-18, Math.min(18, a.bumpVx - nx * imp * shareA));
+        a.bumpVz = Math.max(-18, Math.min(18, a.bumpVz - nz * imp * shareA));
+        b.bumpVx = Math.max(-18, Math.min(18, b.bumpVx + nx * imp * shareB));
+        b.bumpVz = Math.max(-18, Math.min(18, b.bumpVz + nz * imp * shareB));
+
+        const fxA = -Math.sin(a.heading);
+        const fzA = -Math.cos(a.heading);
+        const rxA = Math.cos(a.heading);
+        const rzA = -Math.sin(a.heading);
+        const rxB = Math.cos(b.heading);
+        const rzB = -Math.sin(b.heading);
+        const fwdDot = nx * fxA + nz * fzA;
+        const sideA = nx * rxA + nz * rzA;
+        const sideB = nx * rxB + nz * rzB;
+
+        if (fwdDot > 0.42 && a.speed > b.speed) {
+          const dv = Math.min(4.5, (a.speed - b.speed) * 0.38);
+          b.speed += dv * shareB * 1.35;
+          a.speed *= 1 - 0.10 * shareA;
+        } else if (fwdDot < -0.42 && b.speed > a.speed) {
+          const dv = Math.min(4.5, (b.speed - a.speed) * 0.38);
+          a.speed += dv * shareA * 1.35;
+          b.speed *= 1 - 0.10 * shareB;
+        } else {
+          a.speed *= 1 - 0.05 * shareA;
+          b.speed *= 1 - 0.05 * shareB;
+        }
+
+        // Classic arcade Shield Bash & Boost Ram knockback + bouncy kart hop!
+        let bash = false;
+        if (a.shieldTime > 0 && b.shieldTime <= 0 && b.spinTime <= 0) {
+          a.shieldTime = 0;
+          b.spinTime = 0.78 * b.char.stat.spinMul;
+          b.spinDur = b.spinTime;
+          b.spinKind = "heavy";
+          b.spinDir = sideB >= 0 ? 1 : -1;
+          b.boostTime = 0;
+          b.drifting = false;
+          b.grounded = false;
+          b.worldY = b.gy + 0.1;
+          b.vy = 4.2;
+          b.landSquash = 0.22;
+          bash = true;
+        } else if (b.shieldTime > 0 && a.shieldTime <= 0 && a.spinTime <= 0) {
+          b.shieldTime = 0;
+          a.spinTime = 0.78 * a.char.stat.spinMul;
+          a.spinDur = a.spinTime;
+          a.spinKind = "heavy";
+          a.spinDir = sideA >= 0 ? -1 : 1;
+          a.boostTime = 0;
+          a.drifting = false;
+          a.grounded = false;
+          a.worldY = a.gy + 0.1;
+          a.vy = 4.2;
+          a.landSquash = 0.22;
+          bash = true;
+        } else if (imp > 10.5) {
+          // Snappy arcade mini-hop on heavy kart-to-kart slam!
+          if (a.grounded && shareA > 0.42) {
+            a.grounded = false;
+            a.worldY = a.gy + 0.05;
+            a.vy = Math.min(3.8, (1.9 + imp * 0.10) * shareA * 1.4);
+          }
+          if (b.grounded && shareB > 0.42) {
+            b.grounded = false;
+            b.worldY = b.gy + 0.05;
+            b.vy = Math.min(3.8, (1.9 + imp * 0.10) * shareB * 1.4);
+          }
+          a.landSquash = Math.max(a.landSquash, 0.16 * shareA);
+          b.landSquash = Math.max(b.landSquash, 0.16 * shareB);
+          if (a.boostTime > 0 && b.boostTime <= 0 && shareB > 0.55) {
+            b.drifting = false;
+            b.charge = 0;
+            bash = true;
+          } else if (b.boostTime > 0 && a.boostTime <= 0 && shareA > 0.55) {
+            a.drifting = false;
+            a.charge = 0;
+            bash = true;
+          }
+        }
+
+        const rollKick = Math.min(5.2, imp * 0.42);
+        const sDirA = Math.abs(sideA) > 0.15 ? sideA : 0.45;
+        const sDirB = Math.abs(sideB) > 0.15 ? sideB : 0.45;
+        a.rollV -= sDirA * rollKick * shareA;
+        b.rollV += sDirB * rollKick * shareB;
+        a.suspV -= 2.9 * shareA;
+        b.suspV -= 2.9 * shareB;
+        if (!a.drifting) a.heading += sideA * 0.075 * shareA;
+        if (!b.drifting) b.heading -= sideB * 0.075 * shareB;
+
+        a.bumpCd = 0.20;
+        b.bumpCd = 0.20;
+        a.hitWall = Math.max(a.hitWall, 0.24);
+        b.hitWall = Math.max(b.hitWall, 0.24);
+
+        const midX = (a.pos.x + b.pos.x) * 0.5;
+        const midY = (a.worldY + b.worldY) * 0.5 + 0.55;
+        const midZ = (a.pos.z + b.pos.z) * 0.5;
+        cb?.onKartBump?.(a, b, imp, midX, midY, midZ, bash);
+      }
+    }
+  }
+}

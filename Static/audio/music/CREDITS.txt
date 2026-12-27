@@ -1,0 +1,11 @@
+Crash Bekicot Soundtrack Credits
+All tracks by Kevin MacLeod (https://incompetech.com)
+Licensed under Creative Commons: By Attribution 4.0 License (http://creativecommons.org/licenses/by/4.0/)
+
+- menu.mp3:        "Beachfront Celebration"
+- race_pantai.mp3: "Go Cart"
+- race_hutan.mp3:  "Pinball Spring 160"
+- race_kawah.mp3:  "Cool Rock"
+- race_salju.mp3:  "Neon Laser Horizon"
+- final.mp3:       "Raving Energy (faster)"
+- finish.mp3:      "Take a Chance"
