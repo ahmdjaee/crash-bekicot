@@ -1,16 +1,24 @@
-// Dynamic Semi-Realistic 4-Track World Builder (Blender .glb landmarks + CC0 photographic PBR maps + biome shaders!)
+// Dynamic Semi-Realistic Multi-Track World Builder (Blender .glb landmarks + CC0 photographic PBR maps + CTR bridges/tunnels/water!)
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { BekicotAssetLibrary } from "./BekicotAssetLoader";
+import { buildCanyonSetPiecesAndScenery } from "./BekicotCanyonBuilder";
 import { TrackDef } from "./BekicotConfig";
 import { TrackSplineData } from "./TrackSpline";
 import RealisticEnvironment from "../Components/RealisticEnvironment.re";
+
+export interface KartWaterSample {
+  x: number;
+  z: number;
+  speedNorm: number;
+  inWater: boolean;
+}
 
 export interface BuiltTrackWorld {
   root: THREE.Group;
   crates: { obj: THREE.Object3D; idx: number; baseY: number; phase: number }[];
   setStartLights: (stage: number) => void;
-  update: (dt: number, elapsed: number) => void;
+  update: (dt: number, elapsed: number, karts?: KartWaterSample[]) => void;
   dispose: () => void;
 }
 
@@ -59,6 +67,7 @@ function makeBannerTex(trackDef: TrackDef): THREE.CanvasTexture {
     hutan: ["#14532d", "#15803d"],
     kawah: ["#450a0a", "#9a3412"],
     salju: ["#1e3a8a", "#0369a1"],
+    ngarai: ["#0f4c5c", "#0d9488"],
   };
   const [c0, c1] = bgMap[trackDef.id] || bgMap.pantai;
   const gr = g.createLinearGradient(0, 0, 512, 128);
@@ -99,6 +108,7 @@ function makeRoadSurfaceTexture(trackDef: TrackDef, pbrColor?: THREE.Texture): T
       trackDef.id === "hutan" ? "rgba(105,78,44,0.28)" :
       trackDef.id === "kawah" ? "rgba(38,28,36,0.42)" :
       trackDef.id === "salju" ? "rgba(48,58,72,0.22)" :
+      trackDef.id === "ngarai" ? "rgba(86,68,50,0.24)" :
       "rgba(58,64,74,0.18)";
     g.fillStyle = tint;
     g.fillRect(0, 0, 512, 256);
@@ -122,6 +132,7 @@ function makeRoadSurfaceTexture(trackDef: TrackDef, pbrColor?: THREE.Texture): T
     trackDef.id === "pantai" ? "rgba(226,204,150,0.85)" :
     trackDef.id === "hutan" ? "rgba(66,104,45,0.82)" :
     trackDef.id === "kawah" ? "rgba(56,34,42,0.86)" :
+    trackDef.id === "ngarai" ? "rgba(182,126,82,0.84)" :
     "rgba(232,244,255,0.92)";
   for (const [y0, dir] of [[0, 1], [256, -1]] as [number, number][]) {
     const gr = g.createLinearGradient(0, y0, 0, y0 + dir * 42);
@@ -269,10 +280,11 @@ export function buildTrackWorld(
     root.add(roadMesh);
   }
 
-  // 2. Red-White Apex Kerbs (Pantai, Kawah, Salju)
+  // 2. Red-White Apex Kerbs (Pantai, Kawah, Salju, Ngarai — skipped on bridges & water crossings!)
   if (def.id !== "hutan") {
     const redV: number[] = [], redId: number[] = [], whtV: number[] = [], whtId: number[] = [];
     for (let i = 0; i < N; i++) {
+      if (track.inBridge(i) || track.inWater(i)) continue;
       const tA = track.tangents[(i - 4 + N) % N];
       const tB = track.tangents[(i + 4) % N];
       const turn = tA.x * tB.z - tA.z * tB.x;
@@ -308,13 +320,14 @@ export function buildTrackWorld(
     addK(whtV, whtId, 0xf3f1ea);
   }
 
-  // 3. Continuous Natural Biome Rock/Moss/Basalt/Snow Ridges (upward +Y winding!)
+  // 3. Continuous Natural Biome Rock/Moss/Basalt/Snow/Canyon Ridges (upward +Y winding, cleanly skipped on Bridges & Tunnels!)
   {
     const palettes: Record<string, [number, number, number, number, number]> = {
       pantai: [0xead296, 0xdcc182, 0xb8ab98, 0x9a8d7b, 0xe0d4bc],
       hutan:  [0x6b5438, 0x4b6e34, 0x736c5e, 0x566448, 0x4f7836],
       kawah:  [0x3c242c, 0x4e2b34, 0x3b2a34, 0x261922, 0x5e343c],
       salju:  [0xe8f3ff, 0xf4f9ff, 0x89a0b8, 0x6f869e, 0xf8fbff],
+      ngarai: [0xc79263, 0xa87148, 0x8a6448, 0x624d3b, 0x5c8543],
     };
     const [bH, dH, r1H, r2H, capH] = palettes[def.id] || palettes.pantai;
     const cBase = new THREE.Color(bH), cDrift = new THREE.Color(dH), cR1 = new THREE.Color(r1H), cR2 = new THREE.Color(r2H), cCap = new THREE.Color(capH);
@@ -342,13 +355,15 @@ export function buildTrackWorld(
         const nA = 0.5 + 0.5 * (Math.sin(ph) * 0.55 + Math.sin(ph * 2.37 + 1.3) * 0.3 + Math.cos(ph * 4.13 + 0.7) * 0.15);
         const nB = 0.5 + 0.5 * (Math.cos(ph * 1.41 + 0.9) * 0.6 + Math.sin(ph * 3.17 + 2.1) * 0.4);
         const crag = Math.sin(ph * 3.7) * 0.16;
+        const inW = !!track.inWater(i0);
+        const hMul = inW ? 0.42 : 1.0;
         const prof = [
           { off: HALF - 0.35, y: 0.025, col: cBase },
-          { off: HALF + 0.05 + crag * 0.35, y: 0.26 + 0.14 * nB, col: tmpC.copy(cBase).lerp(cDrift, 0.55).clone() },
-          { off: HALF + 0.44 + crag * 0.65, y: 0.66 + 0.28 * nA, col: tmpC.copy(cR1).lerp(cDrift, nB * 0.25).clone() },
-          { off: HALF + 0.98 + crag * 0.80, y: 0.82 + 0.34 * nA, col: tmpC.copy(cR2).lerp(cCap, nA * 0.52).clone() },
-          { off: HALF + 1.65 + crag * 0.60, y: 0.58 + 0.22 * nB, col: tmpC.copy(cR1).lerp(cR2, 0.45).clone() },
-          { off: HALF + 2.45 + crag * 0.40, y: 0.22 + 0.12 * nB, col: cDrift },
+          { off: HALF + 0.05 + crag * 0.35, y: (0.26 + 0.14 * nB) * hMul, col: tmpC.copy(cBase).lerp(cDrift, 0.55).clone() },
+          { off: HALF + 0.44 + crag * 0.65, y: (0.66 + 0.28 * nA) * hMul, col: tmpC.copy(cR1).lerp(cDrift, nB * 0.25).clone() },
+          { off: HALF + 0.98 + crag * 0.80, y: (0.82 + 0.34 * nA) * hMul, col: tmpC.copy(cR2).lerp(cCap, nA * 0.52).clone() },
+          { off: HALF + 1.65 + crag * 0.60, y: (0.58 + 0.22 * nB) * hMul, col: tmpC.copy(cR1).lerp(cR2, 0.45).clone() },
+          { off: HALF + 2.45 + crag * 0.40, y: (0.22 + 0.12 * nB) * hMul, col: cDrift },
           { off: HALF + 3.60, y: -0.45, col: cBase },
         ];
         for (let k = 0; k < K; k++) {
@@ -358,11 +373,22 @@ export function buildTrackWorld(
           uvs.push(m * 0.28, k / (K - 1));
           cols.push(pr.col.r, pr.col.g, pr.col.b);
         }
-        const rowA = m * K, rowB = ((m + 1) % M_STEPS) * K;
-        for (let k = 0; k < K - 1; k++) {
-          const a = rowA + k, b = rowA + k + 1, c = rowB + k, d = rowB + k + 1;
-          if (side > 0) id.push(a, b, c, b, d, c);
-          else id.push(a, c, b, b, c, d);
+        const nearAquaApproach = track.tunnelSpans.some(
+          (ts) => ts.style === "aqua" && ((i0 >= ts.iStart - 8 && i0 <= ts.iEnd + 7) || (i1 >= ts.iStart - 8 && i1 <= ts.iEnd + 7))
+        );
+        const skipSeg = !!(
+          track.inBridge(i0) || track.inBridge(i1) ||
+          track.inTunnel(i0) || track.inTunnel(i1) ||
+          track.inWater(i0) || track.inWater(i1) ||
+          nearAquaApproach
+        );
+        if (!skipSeg) {
+          const rowA = m * K, rowB = ((m + 1) % M_STEPS) * K;
+          for (let k = 0; k < K - 1; k++) {
+            const a = rowA + k, b = rowA + k + 1, c = rowB + k, d = rowB + k + 1;
+            if (side > 0) id.push(a, b, c, b, d, c);
+            else id.push(a, c, b, b, c, d);
+          }
         }
       }
       const g = trackGeo(new THREE.BufferGeometry());
@@ -380,7 +406,11 @@ export function buildTrackWorld(
 
   // 4. Sculpted Radial Biome Terrain (with CC0 photographic detail normal/roughness maps!)
   {
-    const NR = 50, NS = 104, RD = 385, edgeT = 0.91;
+    const isLarge = track.maxRadius > 160;
+    const NR = isLarge ? 66 : 50;
+    const NS = isLarge ? 128 : 104;
+    const RD = Math.max(385, Math.ceil(track.maxRadius + 195));
+    const edgeT = 0.91;
     const verts: number[] = [], uvs: number[] = [], cols: number[] = [], idx: number[] = [];
     const tmp = new THREE.Color();
 
@@ -389,6 +419,8 @@ export function buildTrackWorld(
     const hSoil = new THREE.Color(0x5e4930), hMoss = new THREE.Color(0x3f7a34), hFern = new THREE.Color(0x2b5d28);
     const kBas = new THREE.Color(0x30202a), kAsh = new THREE.Color(0x4a2f38), kWarm = new THREE.Color(0x6e3124);
     const sSnow = new THREE.Color(0xf0f6ff), sIce = new THREE.Color(0xb8ddf5), sRock = new THREE.Color(0x9fb5cc);
+    const nDeepBed = new THREE.Color(0x7caea9), nShoal = new THREE.Color(0xbcd9ce), nSand = new THREE.Color(0xe3d6b6),
+          nMoss = new THREE.Color(0x46883e), nTerra = new THREE.Color(0xbd7a4e), nMesa = new THREE.Color(0x914f32);
 
     const gcol = (x: number, z: number, h: number): [number, number, number] => {
       const n = fbm2(x * 0.04, z * 0.04, 3);
@@ -411,6 +443,22 @@ export function buildTrackWorld(
         tmp.lerp(hFern, Math.max(0, Math.min(1, (n2 - 0.5) * 3.0)) * 0.65);
       } else if (def.id === "kawah") {
         tmp.copy(kBas).lerp(kAsh, n).lerp(kWarm, Math.max(0, Math.min(1, (0.45 - h) * 0.8)) * 0.6);
+      } else if (def.id === "ngarai") {
+        // Rich sunlit sandy riverbed -> crystalline shallow shoal -> deep blue canyon channel (gives vivid water gradation!)
+        if (h < -1.2) {
+          tmp.copy(nDeepBed);
+        } else if (h < 0.30) {
+          tmp.copy(nDeepBed).lerp(nShoal, Math.max(0, Math.min(1, (h + 1.2) / 1.5)));
+        } else if (h < 1.15) {
+          tmp.copy(nShoal).lerp(nSand, Math.max(0, Math.min(1, (h - 0.30) / 0.85)));
+        } else if (h < 3.2) {
+          tmp.copy(nSand).lerp(nMoss, Math.max(0, Math.min(1, (h - 1.15) / 2.05)));
+        } else if (h < 13.5) {
+          tmp.copy(nTerra).lerp(nMoss, Math.max(0, Math.min(1, (n2 - 0.36) * 2.6)) * 0.78);
+        } else {
+          const strata = Math.sin(h * 0.9 + n * 3.0) * 0.5 + 0.5;
+          tmp.copy(nMesa).lerp(nTerra, strata * 0.75).lerp(nMoss, Math.max(0, Math.min(1, (h - 21) / 8)) * 0.6);
+        }
       } else {
         tmp.copy(sSnow).lerp(sIce, Math.max(0, Math.min(1, (n - 0.5) * 2.2)) * 0.55);
         tmp.lerp(sRock, Math.max(0, Math.min(1, (n2 - 0.68) * 3.0)) * 0.5);
@@ -457,7 +505,7 @@ export function buildTrackWorld(
     g.setIndex(idx);
     g.computeVertexNormals();
 
-    const tKey = def.id === "hutan" ? "moss" : def.id === "kawah" ? "basalt" : def.id === "salju" ? "snow" : "ground";
+    const tKey = def.id === "hutan" ? "moss" : def.id === "kawah" ? "basalt" : def.id === "salju" ? "snow" : def.id === "ngarai" ? "rock" : "ground";
     const tPack = assets.pbr.get(tKey);
     const tMat = trackMat(new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -630,7 +678,7 @@ export function buildTrackWorld(
         });
       }
       root.add(holder);
-      crates.push({ obj: holder, idx: b.idx, baseY: b.y, phase: k * 0.85 });
+      crates.push({ obj: holder, idx: b.idx, baseY: b.y, phase: Math.floor(k / 4) * 0.85 + (k % 4) * 0.38 });
     });
   }
 
@@ -653,6 +701,7 @@ export function buildTrackWorld(
     const minGap = Math.ceil((52 * N) / track.trackLen);
     const cands = bends.map((turn, i) => ({ turn, i })).filter((c) => Math.abs(c.turn) > 0.33).sort((a, b) => Math.abs(b.turn) - Math.abs(a.turn));
     for (const { turn, i } of cands) {
+      if (track.inBridge(i) || track.inTunnel(i)) continue;
       if (sites.some((j) => Math.min(Math.abs(i - j), N - Math.abs(i - j)) < minGap)) continue;
       const side = -Math.sign(turn) * (HALF + 6.5);
       const p = track.pts[i], n = track.normals[i];
@@ -1041,24 +1090,47 @@ export function buildTrackWorld(
     }
   }
 
+  // 9B. CTR Architectural Set-Pieces (Bridges, Tunnels, Shallow Water Crossings, Waterfalls & Canyon Scenery!)
+  const setPieceRuntime =
+    track.bridgeSpans.length > 0 || track.tunnelSpans.length > 0 || track.waterSpans.length > 0 || def.id === "ngarai"
+      ? buildCanyonSetPiecesAndScenery({
+          root,
+          track,
+          assets,
+          rng,
+          trackGeo,
+          trackMat,
+          trackTex,
+          enhancePropPBR,
+          lanterns,
+          beacons,
+        })
+      : { dynamicRoots: [], waterWheels: [], shaderUniforms: [], waterKartUniforms: [], bubbleClouds: [], mistSprites: [] };
+
   // 10. Sculpted CC0-Textured Boulders around all tracks
   {
     const boulderGeo = trackGeo(new THREE.DodecahedronGeometry(1.0, 1));
     const bMat = trackMat(new THREE.MeshStandardMaterial({
-      color: def.id === "kawah" ? 0x452d36 : def.id === "salju" ? 0xc2d8ee : 0xcbc2b2,
+      color: def.id === "kawah" ? 0x452d36 : def.id === "salju" ? 0xc2d8ee : def.id === "ngarai" ? 0xa3785a : 0xcbc2b2,
       map: rockPack?.color || null,
       normalMap: rockPack?.normal || null,
       roughnessMap: rockPack?.roughness || null,
       roughness: 0.9,
     }));
-    for (let i = 0; i < 42; i++) {
-      const ti = Math.floor(rng() * N), side = rng() < 0.5 ? -1 : 1, dist = HALF + 10 + rng() * 76;
+    const boulderMaxR = Math.max(330, track.maxRadius + 110);
+    const boulderCount = def.id === "ngarai" ? 56 : 42;
+    for (let i = 0; i < boulderCount; i++) {
+      const ti = Math.floor(rng() * N);
+      if (track.inBridge(ti) || track.inTunnel(ti)) continue;
+      const side = rng() < 0.5 ? -1 : 1, dist = HALF + 10 + rng() * 76;
       const x = track.pts[ti].x + track.normals[ti].x * side * dist + (rng() - 0.5) * 14;
       const z = track.pts[ti].z + track.normals[ti].z * side * dist + (rng() - 0.5) * 14;
-      if (Math.hypot(x, z) > 330 || track.trackDistY(x, z)[0] < HALF + 8) continue;
+      if (Math.hypot(x, z) > boulderMaxR || track.trackDistY(x, z)[0] < HALF + 8.5) continue;
+      const gy = track.groundHeightAt(x, z);
+      if (def.id === "ngarai" && gy < 1.35) continue;
       const s = 1.1 + rng() * 3.2;
       const rk = new THREE.Mesh(boulderGeo, bMat);
-      rk.position.set(x, track.groundHeightAt(x, z) + s * 0.28, z);
+      rk.position.set(x, gy + s * 0.28, z);
       rk.scale.set(s * (0.9 + rng() * 0.5), s * (0.55 + rng() * 0.45), s * (0.9 + rng() * 0.5));
       rk.rotation.set(rng() * 0.5, rng() * Math.PI * 2, rng() * 0.5);
       rk.castShadow = true;
@@ -1107,26 +1179,60 @@ export function buildTrackWorld(
   }
 
   if (def.id !== "kawah") {
-    const puffGeo = trackGeo(new THREE.SphereGeometry(1, 8, 6));
-    const cloudMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, emissive: 0xeef6ff, emissiveIntensity: 0.32 }));
-    for (let i = 0; i < 10; i++) {
-      // Merge 4 puffs into 1 draw call per cloud (40 -> 10 draw calls!)
-      const parts: THREE.BufferGeometry[] = [];
-      for (let j = 0; j < 4; j++) {
-        const g = puffGeo.clone();
-        const r = 8 + rng() * 8;
-        g.scale(r * 1.4, r * 0.52, r * 0.95);
-        g.translate((j - 1.5) * 10 + (rng() - 0.5) * 4, (rng() - 0.5) * 2.5, (rng() - 0.5) * 5);
-        parts.push(g);
+    // Semi-realistic soft layered cumulus sky clouds (replaces chunky low-poly 4-sphere blob clouds!)
+    const makeSkyCloudTex = (): THREE.Texture => {
+      if (typeof document === "undefined") {
+        const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+        t.needsUpdate = true;
+        return t;
       }
-      const mergedCloud = mergeGeometries(parts, false);
-      for (const g of parts) g.dispose();
-      if (!mergedCloud) continue;
-      trackGeo(mergedCloud);
-      const cl = new THREE.Mesh(mergedCloud, cloudMat);
-      cl.position.set((rng() - 0.5) * 760, 78 + rng() * 44, (rng() - 0.5) * 760);
-      root.add(cl);
-      clouds.push({ obj: cl, speed: 0.7 + rng() * 0.9 });
+      const c = document.createElement("canvas");
+      c.width = 256;
+      c.height = 128;
+      const ctx = c.getContext("2d")!;
+      ctx.clearRect(0, 0, 256, 128);
+      let s = 31337;
+      const rr = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+      // Soft flat cloud base + sunlit billowing upper cumulus puffs
+      for (let k = 0; k < 28; k++) {
+        const u = rr();
+        const cx = 42 + u * 172;
+        const arch = Math.sin(u * Math.PI);
+        const cy = 78 - arch * (16 + rr() * 26) + (rr() - 0.5) * 14;
+        const rad = 20 + arch * 24 + rr() * 14;
+        const topLit = Math.min(1, Math.max(0, (96 - cy) / 70));
+        const rC = Math.round(218 + topLit * 37);
+        const gC = Math.round(226 + topLit * 29);
+        const bC = Math.round(238 + topLit * 17);
+        const g = ctx.createRadialGradient(cx, cy - rad * 0.15, 2, cx, cy, rad);
+        g.addColorStop(0.0, `rgba(${rC}, ${gC}, ${bC}, 0.42)`);
+        g.addColorStop(0.55, `rgba(${Math.round(rC * 0.94)}, ${Math.round(gC * 0.95)}, ${Math.round(bC * 0.97)}, 0.18)`);
+        g.addColorStop(1.0, "rgba(220, 232, 246, 0.0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.needsUpdate = true;
+      return tex;
+    };
+    const skyCloudTex = trackTex(makeSkyCloudTex());
+    const skyCloudMat = trackMat(new THREE.SpriteMaterial({
+      map: skyCloudTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      fog: true,
+    }));
+    for (let i = 0; i < 12; i++) {
+      const sp = new THREE.Sprite(skyCloudMat);
+      const w = 52 + rng() * 58;
+      sp.scale.set(w, w * (0.36 + rng() * 0.14), 1);
+      sp.position.set((rng() - 0.5) * 760, 88 + rng() * 48, (rng() - 0.5) * 760);
+      root.add(sp);
+      clouds.push({ obj: sp, speed: 0.7 + rng() * 0.9 });
     }
   }
 
@@ -1142,6 +1248,7 @@ export function buildTrackWorld(
     for (const lp of lavaPools) dynamicRoots.add(lp);
     for (const sl of startLightsRed) dynamicRoots.add(sl);
     if (startLightGreen) dynamicRoots.add(startLightGreen);
+    for (const dr of setPieceRuntime.dynamicRoots) dynamicRoots.add(dr);
     // Keep palm sway lightweight: only animate 8 hero roadside palms, batch ALL other 36+ palms statically!
     const keptPalmCrowns: { obj: THREE.Object3D; phase: number }[] = [];
     const tmpPos = new THREE.Vector3();
@@ -1224,7 +1331,7 @@ export function buildTrackWorld(
     }
   }
 
-  const update = (dt: number, elapsed: number) => {
+  const update = (dt: number, elapsed: number, karts?: KartWaterSample[]) => {
     for (const c of crates) {
       if (!c.obj.visible) continue;
       c.obj.rotation.y += 2.1 * dt;
@@ -1253,6 +1360,37 @@ export function buildTrackWorld(
     for (let k = 0; k < lavaPools.length; k++) {
       const s = 1 + Math.sin(elapsed * 2.2 + k * 1.7) * 0.04;
       lavaPools[k].scale.set(s, 1, s);
+    }
+    for (const w of setPieceRuntime.waterWheels) {
+      w.rotation.x += dt * 1.45;
+    }
+    for (const u of setPieceRuntime.shaderUniforms) {
+      u.uTime.value = elapsed;
+    }
+    if (setPieceRuntime.waterKartUniforms.length > 0) {
+      for (const wu of setPieceRuntime.waterKartUniforms) {
+        const arr = wu.uKarts.value;
+        for (let i = 0; i < 4; i++) {
+          const ks = karts && karts[i];
+          if (ks && ks.inWater) {
+            arr[i].set(ks.x, ks.z, ks.speedNorm, 1.0);
+          } else {
+            arr[i].w *= Math.max(0, 1 - dt * 5.0);
+          }
+        }
+      }
+    }
+    for (const bc of setPieceRuntime.bubbleClouds) {
+      const attr = bc.geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < attr.count; i++) {
+        let y = attr.getY(i) + bc.speeds[i] * dt;
+        if (y > bc.maxY) y = bc.minY;
+        attr.setY(i, y);
+      }
+      attr.needsUpdate = true;
+    }
+    for (const ms of setPieceRuntime.mistSprites) {
+      ms.obj.position.y = ms.baseY + Math.sin(elapsed * 1.45 + ms.phase) * 0.65;
     }
     const boostTex = envComp?.getBoostTexture();
     if (boostTex) boostTex.offset.y -= dt * 1.65;

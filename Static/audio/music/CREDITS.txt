@@ -7,5 +7,6 @@ Licensed under Creative Commons: By Attribution 4.0 License (http://creativecomm
 - race_hutan.mp3:  "Pinball Spring 160"
 - race_kawah.mp3:  "Cool Rock"
 - race_salju.mp3:  "Neon Laser Horizon"
+- race_ngarai.mp3: "Sauropod Spotting"
 - final.mp3:       "Raving Energy (faster)"
 - finish.mp3:      "Take a Chance"

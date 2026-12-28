@@ -11,6 +11,7 @@ const RACE_TRACKS: Record<TrackId, string> = {
   hutan: "audio/music/race_hutan.mp3",
   kawah: "audio/music/race_kawah.mp3",
   salju: "audio/music/race_salju.mp3",
+  ngarai: "audio/music/race_ngarai.mp3",
 };
 
 const STATE_TRACKS: Record<Exclude<MusicState, "none" | "race">, string> = {

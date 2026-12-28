@@ -1,7 +1,8 @@
-// Production-ready Crash Bekicot UI: Loading Overlay, Mode Tabs (Balap Cepat / Kejuaraan 4-Trek),
-// 4-Track Selector, 4 Blender Kart Selector, Quality & Audio Settings, Live Minimap HUD, Cup Standings & Podium!
+// Production-ready Crash Bekicot UI: Loading Overlay, Mode Tabs (Balap Cepat / Kejuaraan 5-Trek),
+// 5-Track Selector, 4 Blender Kart Selector, Quality & Audio Settings, Live Minimap HUD, Cup Standings & Podium!
 
 import {
+  ALL_ITEMS,
   BEKICOT_CHARACTERS,
   CharacterId,
   DIFFICULTIES,
@@ -10,7 +11,6 @@ import {
   GameModeId,
   getTrackById,
   ITEM_META,
-  ItemType,
   QualityId,
   SaveData,
   TRACK_LIST,
@@ -46,6 +46,8 @@ export interface UIActions {
   onNextCupRound: () => void;
   onResume: () => void;
   onRestart: () => void;
+  onConfirmRestart: () => void;
+  onCancelRestart: () => void;
   onBackToMenu: () => void;
   onToggleMute: () => void;
   onMusicVol: (v: number) => void;
@@ -68,10 +70,17 @@ export class BekicotUI {
   private pauseEl!: HTMLDivElement;
   private resultEl!: HTMLDivElement;
   private helpEl!: HTMLDivElement;
+  private confirmRestartEl!: HTMLDivElement;
+  private confirmRestartMsgEl!: HTMLElement;
   private countdownEl!: HTMLDivElement;
   private lapBannerEl!: HTMLDivElement;
   private wrongWayEl!: HTMLDivElement;
   private iceBadgeEl!: HTMLDivElement;
+  private waterBadgeEl!: HTMLDivElement;
+  private shockBadgeEl!: HTMLDivElement;
+  private sporeBadgeEl!: HTMLDivElement;
+  private lightningFlashEl!: HTMLDivElement;
+  private boostVignetteEl!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx!: CanvasRenderingContext2D;
@@ -83,6 +92,7 @@ export class BekicotUI {
   private hudSpdEl!: HTMLElement;
   private hudItemIconEl!: HTMLElement;
   private hudItemNameEl!: HTMLElement;
+  private hudItemChargesEl!: HTMLElement;
   private hudItemBoxEl!: HTMLElement;
   private boostFillEl!: HTMLElement;
   private boostLabelEl!: HTMLElement;
@@ -105,8 +115,13 @@ export class BekicotUI {
     spd: "",
     wrongWay: false,
     onIce: false,
+    inWater: false,
+    shocked: false,
+    spored: false,
+    boosting: false,
     itemIcon: "",
     itemName: "",
+    itemCharges: "",
     itemClass: "",
     boostW: "",
     boostBg: "",
@@ -115,6 +130,7 @@ export class BekicotUI {
   };
   private toastTimer = 0;
   private lapBannerTimer = 0;
+  private lightningFlashTimer = 0;
   private lastScreen = "";
 
   constructor(container: HTMLElement, track: TrackSplineData, save: SaveData, actions: UIActions) {
@@ -203,14 +219,14 @@ export class BekicotUI {
           <div class="bk-menu-left">
             <div class="bk-logo-kicker">ROGUE ENGINE · BLENDER PBR · SEMI-REALISTIC</div>
             <h1 class="bk-logo">Crash <em>Bekicot</em></h1>
-            <p class="bk-lead">4 trek bioma penuh, karakter Bekicot #7 &amp; 4 kart balap PBR, benturan &amp; krate acak arkade klasik, drift 3-tier, dan Kejuaraan Pulau Bekicot.</p>
+            <p class="bk-lead">${TRACK_LIST.length} trek bioma penuh (termasuk Ngarai Tirta dgn jembatan, terowongan &amp; sungai!), karakter Bekicot #7 PBR, drift 3-tier, dan Kejuaraan Pulau Bekicot.</p>
             <div class="bk-record-pill" id="bk-menu-best">🏆 Rekor Terbaik: --:--.-</div>
           </div>
 
           <div class="bk-menu-card">
             <div class="bk-mode-tabs">
-              <button class="bk-mode-btn" data-mode="arcade" type="button">🏁 Balap Cepat<small>Pilih 1 dari 4 trek</small></button>
-              <button class="bk-mode-btn" data-mode="cup" type="button">🏆 Kejuaraan<small>Seri 4 trek · Piala</small></button>
+              <button class="bk-mode-btn" data-mode="arcade" type="button">🏁 Balap Cepat<small>Pilih 1 dari ${TRACK_LIST.length} trek</small></button>
+              <button class="bk-mode-btn" data-mode="cup" type="button">🏆 Kejuaraan<small>Seri ${TRACK_LIST.length} trek · Piala</small></button>
             </div>
 
             <div id="bk-track-wrap">
@@ -218,8 +234,8 @@ export class BekicotUI {
               <div class="bk-track-grid">${trackCards}</div>
             </div>
             <div id="bk-cup-info" class="bk-cup-info bk-hidden">
-              <b>🏆 Seri Kejuaraan 4 Ronde</b>
-              <span>🏖️ Pantai → 🍄 Rimba → 🌋 Kawah → ❄️ Salju · Poin 9 · 6 · 3 · 1</span>
+              <b>🏆 Seri Kejuaraan ${TRACK_LIST.length} Ronde</b>
+              <span>🏖️ Pantai → 🍄 Rimba → 🌋 Kawah → ❄️ Salju → 🌉 Ngarai · Poin 9 · 6 · 3 · 1</span>
             </div>
 
             <div class="bk-section-title" style="margin-top:10px;">Pilih Pembalap Bekicot (3D PBR)</div>
@@ -247,6 +263,8 @@ export class BekicotUI {
 
       <!-- IN-RACE HUD -->
       <div id="bk-hud" class="bk-hud bk-hidden">
+        <div id="bk-boost-vignette" class="bk-boost-vignette"></div>
+        <div id="bk-lightning-flash" class="bk-lightning-flash"></div>
         <div class="bk-hud-top">
           <div class="bk-pill bk-pill-track" id="bk-hud-track">🏖️ Pantai Bekicot</div>
           <div class="bk-pill bk-pill-lap" id="bk-hud-lap">LAP 1/4</div>
@@ -256,6 +274,7 @@ export class BekicotUI {
         </div>
 
         <div id="bk-item-box" class="bk-item-box">
+          <span id="bk-item-charges" class="bk-item-charges bk-hidden">×3</span>
           <div id="bk-item-icon" class="bk-item-icon">—</div>
           <div id="bk-item-name" class="bk-item-name">ITEM KOSONG</div>
         </div>
@@ -263,6 +282,9 @@ export class BekicotUI {
         <canvas id="bk-minimap" width="166" height="166"></canvas>
 
         <div id="bk-ice-badge" class="bk-ice-badge bk-hidden">❄️ ZONA ES LICIN · DRIFT 2×</div>
+        <div id="bk-water-badge" class="bk-water-badge bk-hidden">💦 ARUNG AIR · BOOST UNTUK MELUNCUR!</div>
+        <div id="bk-shock-badge" class="bk-shock-badge bk-hidden">⛈️ TERSENGAT PETIR · KECEPATAN TURUN!</div>
+        <div id="bk-spore-badge" class="bk-spore-badge bk-hidden">🍄 SPORA JAMUR · KECEPATAN TURUN!</div>
         <div id="bk-wrongway" class="bk-wrongway bk-hidden">↩ SALAH ARAH!<small>PUTAR BALIK!</small></div>
         <div id="bk-toast" class="bk-toast"></div>
         <div id="bk-countdown" class="bk-countdown bk-hidden">3</div>
@@ -339,11 +361,24 @@ export class BekicotUI {
             <li><b>Start Boost:</b> Tekan <b>W / ↑</b> tepat saat hitungan <b>1</b>. Terlalu awal membuat mesin banjir!</li>
             <li><b>Drift 3-Tier:</b> Tahan <b>Spasi</b> sambil belok lalu setir balik agar cepat penuh: <span style="color:#38bdf8;font-weight:700;">Biru</span> → <span style="color:#fb923c;font-weight:700;">Oranye</span> → <span style="color:#c084fc;font-weight:700;">Ungu</span>. Lepas Spasi untuk turbo!</li>
             <li><b>Air Trick 360°:</b> Saat melayang dari ramp ski-jump, tekan <b>Spasi</b> di udara untuk putaran &amp; Trick Boost saat mendarat.</li>
-            <li><b>Item (E):</b> Ambil krate biru/emas untuk ⚡ Boost, 🚀 Misil Pencari, 🛢️ Minyak, atau 🛡️ Perisai Energi.</li>
+            <li><b>7 Item Tempur (E):</b> ⚡ Boost, 🔥 <b>Turbo ×3</b> (3 kali pakai), 🚀 Misil Pencari, 🧨 <b>Bom TNT</b> (<b>E</b> lempar ke depan · <b>S+E</b> taruh di belakang!), 🛢️ Minyak, 🛡️ Perisai Plasma, dan ⛈️ <b>Badai Petir</b> (sambar &amp; lambatkan semua rival!).</li>
             <li><b>Zona Es (Puncak Salju):</b> Grip lebih licin, tapi pengisian Drift <b>2× lebih cepat</b>!</li>
+            <li><b>Ngarai Tirta (Trek Panjang):</b> Lintasi Jembatan Gantung &amp; Viaduk Batu, Terowongan Gua &amp; Terowongan Bawah Air, serta Zona Arung Air (pakai Boost agar meluncur tanpa hambatan air!).</li>
             <li><b>Spion Belakang (C / Q):</b> Tahan untuk melihat rival atau misil yang mengejar di belakangmu.</li>
           </ul>
           <button id="bk-help-close" class="bk-btn-primary" type="button">Siap Balapan!</button>
+        </div>
+      </div>
+
+      <!-- RESTART CONFIRM MODAL -->
+      <div id="bk-confirm-restart" class="bk-modal bk-confirm-modal bk-hidden" role="alertdialog" aria-modal="true">
+        <div class="bk-modal-card bk-confirm-card">
+          <h2>↻ Ulangi Balapan?</h2>
+          <p id="bk-cr-msg" class="bk-confirm-msg">Yakin ingin mengulang balapan dari awal? Progres lap saat ini akan direset.</p>
+          <div class="bk-confirm-actions">
+            <button id="bk-cr-no" class="bk-btn-ghost" type="button">Batal (Esc)</button>
+            <button id="bk-cr-yes" class="bk-btn-primary" type="button">↻ Ya, Ulangi (Enter)</button>
+          </div>
         </div>
       </div>
     `;
@@ -358,10 +393,17 @@ export class BekicotUI {
     this.pauseEl = this.root.querySelector("#bk-pause")!;
     this.resultEl = this.root.querySelector("#bk-result")!;
     this.helpEl = this.root.querySelector("#bk-help")!;
+    this.confirmRestartEl = this.root.querySelector("#bk-confirm-restart")!;
+    this.confirmRestartMsgEl = this.root.querySelector("#bk-cr-msg")!;
     this.countdownEl = this.root.querySelector("#bk-countdown")!;
     this.lapBannerEl = this.root.querySelector("#bk-lap-banner")!;
     this.wrongWayEl = this.root.querySelector("#bk-wrongway")!;
     this.iceBadgeEl = this.root.querySelector("#bk-ice-badge")!;
+    this.waterBadgeEl = this.root.querySelector("#bk-water-badge")!;
+    this.shockBadgeEl = this.root.querySelector("#bk-shock-badge")!;
+    this.sporeBadgeEl = this.root.querySelector("#bk-spore-badge")!;
+    this.lightningFlashEl = this.root.querySelector("#bk-lightning-flash")!;
+    this.boostVignetteEl = this.root.querySelector("#bk-boost-vignette")!;
     this.toastEl = this.root.querySelector("#bk-toast")!;
     this.minimapCanvas = this.root.querySelector("#bk-minimap")!;
     this.minimapCtx = this.minimapCanvas.getContext("2d")!;
@@ -373,6 +415,7 @@ export class BekicotUI {
     this.hudSpdEl = this.root.querySelector("#bk-hud-spd")!;
     this.hudItemIconEl = this.root.querySelector("#bk-item-icon")!;
     this.hudItemNameEl = this.root.querySelector("#bk-item-name")!;
+    this.hudItemChargesEl = this.root.querySelector("#bk-item-charges")!;
     this.hudItemBoxEl = this.root.querySelector("#bk-item-box")!;
     this.boostFillEl = this.root.querySelector("#bk-boost-fill")!;
     this.boostLabelEl = this.root.querySelector("#bk-boost-label")!;
@@ -496,6 +539,8 @@ export class BekicotUI {
     this.root.querySelector("#bk-r-next")?.addEventListener("click", () => this.actions.onNextCupRound());
     this.root.querySelector("#bk-r-again")?.addEventListener("click", () => this.actions.onRestart());
     this.root.querySelector("#bk-r-menu")?.addEventListener("click", () => this.actions.onBackToMenu());
+    this.root.querySelector("#bk-cr-yes")?.addEventListener("click", () => this.actions.onConfirmRestart());
+    this.root.querySelector("#bk-cr-no")?.addEventListener("click", () => this.actions.onCancelRestart());
 
     const bindVol = (id: string, cb: (v: number) => void, mirrorId: string) => {
       const el = this.root.querySelector<HTMLInputElement>(id);
@@ -547,7 +592,7 @@ export class BekicotUI {
     this.cupInfoEl.classList.toggle("bk-hidden", save.mode !== "cup");
     this.startBtnEl.innerHTML =
       save.mode === "cup"
-        ? `🏆 MULAI KEJUARAAN 4-TREK <span>(ENTER)</span>`
+        ? `🏆 MULAI KEJUARAAN ${TRACK_LIST.length}-TREK <span>(ENTER)</span>`
         : `🏁 MULAI BALAPAN <span>(ENTER)</span>`;
 
     this.muteBtnEl.textContent = save.muted ? "🔇 Bisu" : "🔊 Audio";
@@ -571,6 +616,11 @@ export class BekicotUI {
     this.resultEl.classList.toggle("bk-hidden", screen !== "result");
     if (screen !== "menu") this.helpEl.classList.add("bk-hidden");
     if (screen !== "result") this.confettiEl.innerHTML = "";
+  }
+
+  public setRestartConfirm(open: boolean, message?: string) {
+    if (message) this.confirmRestartMsgEl.textContent = message;
+    this.confirmRestartEl.classList.toggle("bk-hidden", !open);
   }
 
   public setCountdown(text: string | null, accent?: string) {
@@ -597,6 +647,11 @@ export class BekicotUI {
     this.lapBannerTimer = 1.8;
   }
 
+  public triggerLightningFlash(strength = 0.65) {
+    this.lightningFlashTimer = 0.34;
+    this.lightningFlashEl.style.opacity = String(Math.min(0.75, Math.max(0.2, strength)));
+  }
+
   public updateHUD(
     player: KartState,
     racers: KartState[],
@@ -612,6 +667,10 @@ export class BekicotUI {
     if (this.lapBannerTimer > 0) {
       this.lapBannerTimer = Math.max(0, this.lapBannerTimer - dt);
       if (this.lapBannerTimer <= 0) this.lapBannerEl.classList.add("bk-hidden");
+    }
+    if (this.lightningFlashTimer > 0) {
+      this.lightningFlashTimer = Math.max(0, this.lightningFlashTimer - dt);
+      this.lightningFlashEl.style.opacity = String(Math.max(0, (this.lightningFlashTimer / 0.34) * 0.58));
     }
 
     const c = this.hudCache;
@@ -633,24 +692,51 @@ export class BekicotUI {
       c.onIce = player.onIce;
       this.iceBadgeEl.classList.toggle("bk-hidden", !player.onIce);
     }
+    if (player.inWater !== c.inWater) {
+      c.inWater = player.inWater;
+      this.waterBadgeEl.classList.toggle("bk-hidden", !player.inWater);
+    }
+    const shocked = player.shockTime > 0;
+    if (shocked !== c.shocked) {
+      c.shocked = shocked;
+      this.shockBadgeEl.classList.toggle("bk-hidden", !shocked);
+    }
+    const spored = player.sporeTime > 0 && !shocked;
+    if (spored !== c.spored) {
+      c.spored = spored;
+      this.sporeBadgeEl.classList.toggle("bk-hidden", !spored);
+    }
+    const boostingNow = player.boostTime > 0;
+    if (boostingNow !== c.boosting) {
+      c.boosting = boostingNow;
+      this.boostVignetteEl.classList.toggle("active", boostingNow);
+    }
 
     let itemIcon = "—";
     let itemName = "ITEM KOSONG";
+    let itemCharges = "";
     let itemClass = "";
     if (player.roulette > 0) {
-      const pool: ItemType[] = ["boost", "missile", "oil", "shield"];
-      const pick = pool[Math.floor(performance.now() / 75) % pool.length];
+      const pick = ALL_ITEMS[Math.floor(performance.now() / 75) % ALL_ITEMS.length];
       itemIcon = ITEM_META[pick].icon;
       itemName = player.roulette < 1.65 ? "E · STOP ACAK!" : "ACAK ITEM...";
       itemClass = "rolling";
     } else if (player.item) {
       const meta = ITEM_META[player.item];
       itemIcon = meta.icon;
-      itemName = `E · ${meta.name}`;
+      itemName = meta.hint ? meta.hint : `E · ${meta.name}`;
+      if (player.item === "boost3" && player.itemCharges > 0) {
+        itemCharges = `×${player.itemCharges}`;
+      }
       itemClass = "ready";
     }
     if (itemIcon !== c.itemIcon) { c.itemIcon = itemIcon; this.hudItemIconEl.textContent = itemIcon; }
     if (itemName !== c.itemName) { c.itemName = itemName; this.hudItemNameEl.textContent = itemName; }
+    if (itemCharges !== c.itemCharges) {
+      c.itemCharges = itemCharges;
+      this.hudItemChargesEl.textContent = itemCharges;
+      this.hudItemChargesEl.classList.toggle("bk-hidden", !itemCharges);
+    }
     if (itemClass !== c.itemClass) {
       c.itemClass = itemClass;
       this.hudItemBoxEl.classList.toggle("rolling", itemClass === "rolling");
@@ -935,7 +1021,7 @@ const UI_CSS = `
 }
 
 .bk-menu-card {
-  width: min(476px, 100%);
+  width: min(504px, 100%);
   background: rgba(11, 20, 38, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 18px;
@@ -958,7 +1044,7 @@ const UI_CSS = `
 .bk-mode-btn.active { border-color: #fbbf24; background: rgba(251, 191, 36, 0.16); }
 
 .bk-section-title { font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.4px; color: #94a3b8; font-weight: 800; margin-bottom: 6px; }
-.bk-track-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.bk-track-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .bk-track-btn {
   display: flex;
   flex-direction: column;
@@ -1079,12 +1165,42 @@ const UI_CSS = `
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  width: 102px;
+  min-width: 118px;
+  max-width: 158px;
   background: rgba(10, 18, 34, 0.90);
   border: 2px solid rgba(255, 255, 255, 0.22);
   border-radius: 16px;
-  padding: 6px 8px;
+  padding: 6px 10px;
   text-align: center;
+}
+.bk-item-charges {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background: linear-gradient(135deg, #f97316, #ef4444);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 2px solid #0b1426;
+  box-shadow: 0 3px 10px rgba(249, 115, 22, 0.55);
+}
+.bk-boost-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+  background: radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0) 56%, rgba(14, 165, 233, 0.24) 100%);
+}
+.bk-boost-vignette.active { opacity: 1; }
+.bk-lightning-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at 50% 35%, rgba(240, 249, 255, 0.95), rgba(56, 189, 248, 0.55) 75%);
 }
 @media (max-width: 1180px) {
   .bk-item-box { top: 62px; }
@@ -1145,6 +1261,50 @@ const UI_CSS = `
   font-size: 12px;
   font-weight: 900;
   letter-spacing: 0.8px;
+}
+.bk-water-badge {
+  position: absolute;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(8, 145, 178, 0.90);
+  border: 1px solid rgba(103, 232, 249, 0.65);
+  padding: 5px 15px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  box-shadow: 0 4px 14px rgba(6, 182, 212, 0.35);
+}
+.bk-shock-badge {
+  position: absolute;
+  bottom: 98px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(202, 138, 4, 0.92);
+  border: 1px solid rgba(254, 240, 138, 0.8);
+  color: #fff;
+  padding: 5px 15px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  box-shadow: 0 4px 16px rgba(234, 179, 8, 0.45);
+}
+.bk-spore-badge {
+  position: absolute;
+  bottom: 98px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(77, 124, 15, 0.92);
+  border: 1px solid rgba(190, 242, 100, 0.8);
+  color: #fff;
+  padding: 5px 15px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  box-shadow: 0 4px 16px rgba(132, 204, 22, 0.45);
 }
 .bk-toast {
   position: absolute;
@@ -1217,6 +1377,10 @@ const UI_CSS = `
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
 }
 .bk-modal-card h2 { margin: 0 0 8px; font-size: 24px; font-weight: 900; }
+.bk-confirm-modal { z-index: 40; }
+.bk-confirm-card { width: min(430px, 100%); border-color: rgba(251, 191, 36, 0.38); }
+.bk-confirm-msg { margin: 4px 0 18px; font-size: 14px; line-height: 1.5; color: #cbd5e1; }
+.bk-confirm-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 10px; }
 .bk-res-kicker { font-size: 11px; letter-spacing: 1.6px; color: #38bdf8; font-weight: 800; }
 .bk-res-badge {
   display: inline-block;

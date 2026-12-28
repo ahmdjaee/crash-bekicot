@@ -149,9 +149,16 @@ export class BekicotChaseCamera {
     }
     cam.position.y += (wantY - cam.position.y) * Math.min(1, 7.5 * safeDt);
 
-    // Prevent camera from dipping under island terrain
-    const groundY = track.groundHeightAt(cam.position.x, cam.position.z) + 1.5;
-    if (cam.position.y < groundY) cam.position.y = groundY;
+    // Prevent camera from dipping under terrain (and keep camera smoothly inside tunnel vaults, including sunken underwater tunnels!)
+    if (track.inTunnel(kart.lastIdx)) {
+      const floorMin = kart.gy + 1.5;
+      const ceilingCap = kart.gy + 6.6;
+      if (cam.position.y < floorMin) cam.position.y = floorMin;
+      if (cam.position.y > ceilingCap) cam.position.y = ceilingCap;
+    } else {
+      const groundY = track.groundHeightAt(cam.position.x, cam.position.z) + 1.5;
+      if (cam.position.y < groundY) cam.position.y = groundY;
+    }
 
     // Anti-dizzy shake ONLY on hard hits / missiles / oil
     if (this.shakeT > 0) {

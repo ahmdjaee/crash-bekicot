@@ -24,8 +24,31 @@ export interface KartRigRefs {
   wheels: THREE.Object3D[];
   frontSteerPivots: THREE.Object3D[];
   flames: THREE.Mesh[];
+  flameUniforms: {
+    uTime: { value: number };
+    uColor: { value: THREE.Color };
+    uIntensity: { value: number };
+    uLength: { value: number };
+  }[];
   shieldDome: THREE.Mesh | null;
+  shieldUniforms: {
+    uTime: { value: number };
+    uOpacity: { value: number };
+    uPulse: { value: number };
+  } | null;
+  turboPods: THREE.Group[];
+  shockArcs: THREE.Group | null;
   blobShadow: THREE.Mesh | null;
+  waterSplash: {
+    group: THREE.Group;
+    uniforms: {
+      uTime: { value: number };
+      uIntensity: { value: number };
+      uSpeed: { value: number };
+      uDrift: { value: number };
+    };
+    intensity: number;
+  } | null;
 }
 
 export interface KartPhysicsCallbacks {
@@ -36,10 +59,17 @@ export interface KartPhysicsCallbacks {
   onWallHit?: (kart: KartState, impactSpeed: number, hard?: boolean, nx?: number, nz?: number) => void;
   onKartBump?: (a: KartState, b: KartState, impact: number, midX: number, midY: number, midZ: number, bash?: boolean) => void;
   onDust?: (x: number, y: number, z: number, color: number, vx: number, vz: number) => void;
-  onSpark?: (x: number, y: number, z: number, color: number) => void;
-  onSkid?: (x: number, y: number, z: number, heading: number) => void;
+  onTireSmoke?: (x: number, y: number, z: number, color: number, vx: number, vz: number, intensity?: number) => void;
+  onExhaustSmoke?: (x: number, y: number, z: number, vx: number, vz: number, dark?: boolean) => void;
+  onSpark?: (x: number, y: number, z: number, color: number, vx?: number, vy?: number, vz?: number) => void;
+  onSkidPoint?: (kartId: string, side: 0 | 1 | 2 | 3, x: number, y: number, z: number, colorHex: number, alpha: number, width: number) => void;
+  onSkidBreak?: (kartId: string) => void;
   onLand?: (kart: KartState, impactVy: number) => void;
   onLandingRing?: (x: number, y: number, z: number, color: number) => void;
+  onWaterSplash?: (kart: KartState, x: number, y: number, z: number) => void;
+  onWaterSpray?: (x: number, y: number, z: number, vx: number, vy: number, vz: number, intensity: number) => void;
+  onWaterWake?: (x: number, y: number, z: number, heading: number, intensity?: number) => void;
+  onSaltSpark?: (x: number, y: number, z: number) => void;
   onLapComplete?: (kart: KartState, newLap: number) => void;
 }
 
@@ -93,12 +123,19 @@ export interface KartState {
   spinKind: "oil" | "heavy" | "flood";
   spinVisualYaw: number;
   shieldTime: number;
+  shockTime: number;
+  sporeTime: number;
+  hazardCd: number;
   item: ItemType | null;
+  itemCharges: number;
   roulette: number;
   missileWarn: number;
   wrongWay: boolean;
   wrongWayTimer: number;
   onIce: boolean;
+  inWater: boolean;
+  inTunnel: boolean;
+  onBridge: boolean;
 
   // Collision / Suspension / Visual animation
   hitWall: number;
@@ -160,19 +197,474 @@ export interface KartState {
   errT: number;
 }
 
+const TIRE_WATER_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform float uSpeed;
+  uniform float uDrift;
+  attribute float aSide;
+  varying vec2 vUv;
+  varying float vSide;
+  varying vec3 vWorldPos;
+  varying vec3 vNormal;
+
+  void main() {
+    vUv = uv;
+    vSide = aSide;
+    vec3 p = position;
+
+    // Smooth dynamic liquid arc growth with speed & drift, plus organic fluttering ripple along outer crest
+    float u = uv.y;
+    float lift = 0.55 + 0.58 * uIntensity;
+    p.y *= lift;
+    p.x += aSide * u * (0.28 * uIntensity + uDrift * aSide * 0.25);
+    p.z += u * (0.45 * uIntensity);
+
+    // Subtle multi-wave fluid flutter so the water sheet feels alive & liquid, never rigid
+    float flt1 = sin(u * 10.0 - uTime * (14.0 + uSpeed * 8.0) + uv.x * 5.0 + aSide * 2.1);
+    float flt2 = cos(u * 17.0 - uTime * (19.0 + uSpeed * 10.0) - uv.x * 7.0);
+    float env = u * u * 0.11 * uIntensity;
+    p.x += aSide * flt1 * env;
+    p.y += flt2 * env * 0.85;
+
+    vec4 wp = modelMatrix * vec4(p, 1.0);
+    vWorldPos = wp.xyz;
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const TIRE_WATER_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform float uSpeed;
+  varying vec2 vUv;
+  varying float vSide;
+  varying vec3 vWorldPos;
+  varying vec3 vNormal;
+
+  float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+  float fbm(vec2 p) {
+    float v = noise(p) * 0.52;
+    v += noise(p * 2.15 + vec2(4.2, 1.7)) * 0.30;
+    v += noise(p * 4.45 + vec2(1.9, 6.8)) * 0.18;
+    return v;
+  }
+
+  void main() {
+    float u = vUv.y; // 0 = tire waterline root, 1 = dissolving crest/tail
+    float v = vUv.x; // 0..1 across curved sheet width
+    float scroll = uTime * (3.8 + uSpeed * 3.2);
+
+    // Organic flowing liquid sheet + turbulent foamy breakup along the parabolic splash arc
+    vec2 flowUv = vec2(v * 3.4 + vSide * 1.7, u * 2.6 - scroll);
+    float warp = (noise(vec2(v * 4.5, u * 3.2 - scroll * 0.72)) - 0.5) * 0.55;
+    float nSheet = fbm(flowUv + vec2(warp, 0.0));
+    float nFine = fbm(vec2(v * 9.5 - warp * 1.3, u * 7.2 - scroll * 1.45));
+
+    // Smooth parabolic envelope: solid liquid base near tire -> ragged lacy breakup into fine droplets at edges & tail!
+    float edgeV = smoothstep(0.0, 0.24, v) * smoothstep(1.0, 0.76, v);
+    float rootFade = smoothstep(0.0, 0.11, u);
+    float tailFade = smoothstep(1.0, 0.32, u);
+
+    // Threshold rises along u so the sheet organically tears into frothy lacy spray & tiny liquid droplets!
+    float breakup = mix(0.24, 0.66, smoothstep(0.18, 0.96, u));
+    float liquidMask = smoothstep(breakup - 0.18, breakup + 0.18, nSheet * 0.62 + nFine * 0.48) * edgeV * rootFade;
+    // Fine sparkling micro-spray flecks detaching near the upper/outer crest
+    float microDroplets = smoothstep(0.68, 0.86, nFine) * smoothstep(0.25, 0.85, u) * smoothstep(1.0, 0.72, u) * edgeV * 0.85;
+
+    float bodyAlpha = clamp(liquidMask * (0.45 + 0.55 * tailFade) + microDroplets, 0.0, 1.0);
+    if (bodyAlpha * uIntensity < 0.02) discard;
+
+    // Color gradation: clear sunlit river-aqua liquid core -> bright airy white water foam on crests & spray edges!
+    vec3 clearAqua = vec3(0.56, 0.82, 0.86);
+    vec3 mistAqua = vec3(0.84, 0.95, 0.97);
+    vec3 foamWhite = vec3(0.98, 1.0, 1.0);
+
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float rim = pow(1.0 - abs(dot(normalize(vNormal), V)), 1.8);
+    float foamAmt = clamp(smoothstep(0.42, 0.82, nFine + u * 0.36) + rim * 0.35, 0.0, 1.0);
+    vec3 col = mix(clearAqua, mistAqua, smoothstep(0.08, 0.65, u));
+    col = mix(col, foamWhite, foamAmt * 0.88);
+
+    float finalAlpha = clamp(bodyAlpha * (0.58 + foamAmt * 0.28) * uIntensity, 0.0, 0.84);
+    gl_FragColor = vec4(col, finalAlpha);
+  }
+`;
+
+function buildTireSplashSheetGeo(): THREE.BufferGeometry {
+  // Builds 4 sculpted 3D curved parabolic liquid water-curtains (2 full rear rooster-tail fans + 2 low front bow-waves)
+  // merged into ONE single ultra-fast draw call attached to each kart!
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const sides: number[] = [];
+  const indices: number[] = [];
+
+  const addParabolicFan = (
+    side: number,
+    ox: number, oy: number, oz: number,
+    outDist: number, backDist: number, peakH: number, endH: number,
+    wStart: number, wEnd: number, cupDepth: number,
+    tiltX: number, uSegs: number, vSegs: number
+  ) => {
+    const baseVert = positions.length / 3;
+    for (let iu = 0; iu <= uSegs; iu++) {
+      const u = iu / uSegs;
+      // Smooth parabolic liquid trajectory arching outward, backward, and up then gently dropping
+      const cx = ox + side * outDist * Math.pow(u, 0.86);
+      const cz = oz + backDist * u;
+      const arcY = 4.0 * u * (1.0 - u) * peakH + u * endH;
+      const cy = oy + arcY;
+      const halfW = (wStart + (wEnd - wStart) * Math.pow(u, 0.78)) * 0.5;
+
+      for (let iv = 0; iv <= vSegs; iv++) {
+        const v = iv / vSegs;
+        const vn = v * 2 - 1; // -1 .. +1 across width
+        // Sculpted curved liquid bowl cross-section (not a flat card!)
+        const cup = (1.0 - vn * vn) * cupDepth * (0.35 + 0.65 * u);
+        // Fan ribbon angled so it has rich 3D volume from both rear chase view AND side view!
+        const lx = cx + side * (vn * halfW * tiltX + cup * 0.65);
+        const ly = cy + vn * halfW * (1.0 - Math.abs(tiltX) * 0.45) + cup * 0.55;
+        const lz = cz - vn * halfW * 0.42;
+
+        positions.push(lx, ly, lz);
+        normals.push(side * 0.55, 0.72, 0.42);
+        uvs.push(v, u);
+        sides.push(side);
+      }
+    }
+    const stride = vSegs + 1;
+    for (let iu = 0; iu < uSegs; iu++) {
+      for (let iv = 0; iv < vSegs; iv++) {
+        const a = baseVert + iu * stride + iv;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+  };
+
+  for (const side of [-1, 1]) {
+    // 1. Primary rear-tire curving outer splash curtain (cleanly seated behind outer tire tread!)
+    addParabolicFan(side, side * 1.06, 0.09, 1.15, 1.24, 2.15, 0.62, 0.10, 0.30, 1.18, 0.24, 0.68, 12, 6);
+    // 2. Secondary inner crossing rear-tire rooster-tail crest (gives full 3D liquid volume from dead-behind view!)
+    addParabolicFan(side, side * 1.05, 0.10, 1.22, 0.78, 2.40, 0.72, 0.14, 0.26, 1.04, 0.20, 0.26, 12, 6);
+    // 3. Low front-tire bow-wave spray curl parting water to the sides!
+    addParabolicFan(side, side * 0.96, 0.08, -0.92, 0.86, 1.32, 0.32, 0.04, 0.24, 0.78, 0.16, 0.78, 9, 5);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute("aSide", new THREE.Float32BufferAttribute(sides, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+let _sharedTireSplashGeo: THREE.BufferGeometry | null = null;
+let _sharedAfterburnerGeo: THREE.BufferGeometry | null = null;
+
+// Semi-realistic animated Jet-Afterburner Exhaust Flame Shader (Mach shock-diamonds, white-hot core, Fresnel soft edges!)
+const EXHAUST_FLAME_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform float uLength;
+  varying vec2 vUv;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vUv = uv;
+    float t = uv.y; // 0 = anchored flush inside exhaust nozzle (z=-0.45), 1 = soft flickering jet tip
+    vec3 p = position;
+
+    // Stretch strictly rearward from the fixed exhaust mouth anchor (z = -0.45) so root NEVER detaches!
+    float baseZ = -0.45;
+    float dz = (p.z - baseZ) * uLength;
+    p.z = baseZ + dz;
+
+    // High-speed turbulent radial jet flutter growing toward the flame tip
+    float wob1 = sin(t * 14.0 - uTime * 46.0 + uv.x * 6.2831);
+    float wob2 = cos(t * 23.0 - uTime * 62.0 - uv.x * 12.566);
+    float radScale = 1.0 + (wob1 * 0.12 + wob2 * 0.07) * t * uIntensity;
+    p.x *= radScale;
+    p.y *= radScale;
+    p.x += sin(t * 8.0 - uTime * 34.0) * 0.025 * t * t;
+    p.y += cos(t * 9.0 - uTime * 38.0) * 0.025 * t * t;
+
+    vec4 wp = modelMatrix * vec4(p, 1.0);
+    vWorldPos = wp.xyz;
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const EXHAUST_FLAME_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform vec3 uColor;
+  varying vec2 vUv;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.5);
+    return fract(p.x * p.y);
+  }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+
+  void main() {
+    float t = vUv.y; // 0 = nozzle mouth, 1 = tip
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    // Soft Fresnel core falloff eliminates hard polygonal cone silhouettes!
+    float ndv = abs(dot(normalize(vNormal), V));
+    float softEdge = pow(ndv, 1.25);
+
+    // High-speed streaming turbulent plasma + Mach shock diamonds
+    float n1 = vnoise(vec2(vUv.x * 6.0, t * 4.5 - uTime * 22.0));
+    float n2 = vnoise(vec2(vUv.x * 11.0 + 3.1, t * 9.5 - uTime * 34.0));
+    float turb = n1 * 0.62 + n2 * 0.38;
+    float shockDiamond = pow(max(0.0, sin(t * 18.0 - uTime * 28.0)), 4.0) * (1.0 - t) * 0.42;
+
+    float rootFade = smoothstep(0.0, 0.07, t);
+    float tipBreakup = smoothstep(1.0, 0.28 + turb * 0.38, t);
+    float alpha = softEdge * rootFade * tipBreakup * (0.68 + turb * 0.36) * uIntensity;
+    if (alpha < 0.015) discard;
+
+    // Blinding white-hot nozzle core -> vivid tier-colored jet plasma -> translucent flickering tip
+    float coreHot = smoothstep(0.55, 0.02, t) * pow(ndv, 0.7) + shockDiamond;
+    vec3 whiteCore = vec3(1.0, 0.98, 0.94);
+    vec3 outerJet = mix(uColor * 0.72, uColor * 1.25, turb);
+    vec3 col = mix(outerJet, whiteCore, clamp(coreHot * 0.92, 0.0, 1.0));
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+  }
+`;
+
+function buildAfterburnerPlumeGeo(): THREE.BufferGeometry {
+  // Smooth 16x10 open tapered paraboloid jet plume matching GLB ExhaustFlame anchor (-0.45 .. +0.52)
+  const radSegs = 16;
+  const lenSegs = 10;
+  const z0 = -0.45;
+  const zLen = 0.98;
+  const maxR = 0.132;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let il = 0; il <= lenSegs; il++) {
+    const t = il / lenSegs;
+    const z = z0 + t * zLen;
+    // Bulges gently right past exhaust nozzle then tapers organically into a sharp jet plume
+    const bulge = Math.sin(Math.min(1, t * 3.8) * Math.PI * 0.5);
+    const taper = Math.pow(Math.max(0.001, 1.0 - t), 0.78);
+    const r = maxR * (0.76 + 0.32 * bulge) * taper;
+
+    for (let ir = 0; ir <= radSegs; ir++) {
+      const u = ir / radSegs;
+      const ang = u * Math.PI * 2;
+      positions.push(Math.cos(ang) * r, Math.sin(ang) * r, z);
+      uvs.push(u, t);
+    }
+  }
+  const stride = radSegs + 1;
+  for (let il = 0; il < lenSegs; il++) {
+    for (let ir = 0; ir < radSegs; ir++) {
+      const a = il * stride + ir;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const SHIELD_VERT = /* glsl */ `
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
+  void main() {
+    vLocalPos = position;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const SHIELD_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uOpacity;
+  uniform float uPulse;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  varying vec3 vLocalPos;
+
+  // Crisp procedural hex-lattice energy field pattern
+  float hexGrid(vec2 p) {
+    p *= 4.8;
+    vec2 r = vec2(1.0, 1.7320508);
+    vec2 h = r * 0.5;
+    vec2 a = mod(p, r) - h;
+    vec2 b = mod(p - h, r) - h;
+    vec2 gv = dot(a, a) < dot(b, b) ? a : b;
+    float d = max(abs(gv.x), dot(abs(gv), normalize(r)));
+    return smoothstep(0.41, 0.49, d);
+  }
+
+  void main() {
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float fresnel = pow(1.0 - abs(dot(normalize(vNormal), V)), 2.35);
+
+    // Spherical UV projection for flowing hexagonal plasma grid
+    vec3 n = normalize(vLocalPos);
+    vec2 suv = vec2(atan(n.z, n.x) * 1.4, asin(clamp(n.y, -1.0, 1.0)) * 2.1);
+    float hex = hexGrid(suv + vec2(uTime * 0.35, -uTime * 0.22));
+    float scan = pow(max(0.0, sin(vLocalPos.y * 5.2 - uTime * 5.4)), 6.0);
+
+    vec3 deepCyan = vec3(0.04, 0.65, 0.96);
+    vec3 hotAqua = vec3(0.58, 0.96, 1.0);
+    vec3 col = mix(deepCyan, hotAqua, clamp(fresnel * 0.85 + hex * 0.45 + scan * 0.4, 0.0, 1.0));
+
+    float energy = fresnel * 0.92 + hex * (0.14 + fresnel * 0.55) + scan * 0.26;
+    float alpha = clamp(energy * uOpacity * (0.85 + 0.15 * uPulse), 0.0, 0.92);
+    if (alpha < 0.015) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+let _sharedShieldGeo: THREE.SphereGeometry | null = null;
+let _sharedPodBodyGeo: THREE.CylinderGeometry | null = null;
+let _sharedPodCapGeo: THREE.SphereGeometry | null = null;
+let _sharedPodMat: THREE.MeshStandardMaterial | null = null;
+let _sharedPodGlowMat: THREE.MeshBasicMaterial | null = null;
+
+function createTurboCanisterMesh(): THREE.Group {
+  if (!_sharedPodBodyGeo) _sharedPodBodyGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.52, 12);
+  if (!_sharedPodCapGeo) _sharedPodCapGeo = new THREE.SphereGeometry(0.14, 10, 8);
+  if (!_sharedPodMat) {
+    _sharedPodMat = new THREE.MeshStandardMaterial({
+      color: 0xea580c,
+      roughness: 0.26,
+      metalness: 0.72,
+      emissive: 0x7c2d12,
+      emissiveIntensity: 0.35,
+    });
+  }
+  if (!_sharedPodGlowMat) {
+    _sharedPodGlowMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+    });
+  }
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(_sharedPodBodyGeo, _sharedPodMat);
+  body.rotation.x = Math.PI / 2;
+  g.add(body);
+  const capF = new THREE.Mesh(_sharedPodCapGeo, _sharedPodMat);
+  capF.position.z = -0.26;
+  g.add(capF);
+  const glowR = new THREE.Mesh(_sharedPodCapGeo, _sharedPodGlowMat);
+  glowR.scale.set(0.85, 0.85, 1.5);
+  glowR.position.z = 0.30;
+  g.add(glowR);
+  return g;
+}
+
+function createShockArcGroup(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = "ShockArcs";
+  const mat = new THREE.LineBasicMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+  });
+  for (let b = 0; b < 3; b++) {
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 5) * Math.PI * 1.4 + b * 2.1;
+      pts.push(new THREE.Vector3(Math.cos(a) * 1.35, 0.5 + (i % 2) * 0.55, Math.sin(a) * 1.35));
+    }
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    g.add(new THREE.Line(geo, mat));
+  }
+  g.visible = false;
+  return g;
+}
+
 export function bindKartRig(root: THREE.Object3D): KartRigRefs {
   const wheels: THREE.Object3D[] = [];
   const frontSteerPivots: THREE.Object3D[] = [];
   const flames: THREE.Mesh[] = [];
+  const flameUniforms: {
+    uTime: { value: number };
+    uColor: { value: THREE.Color };
+    uIntensity: { value: number };
+    uLength: { value: number };
+  }[] = [];
   let shieldDome: THREE.Mesh | null = null;
   let blobShadow: THREE.Mesh | null = null;
+
+  if (!_sharedAfterburnerGeo) _sharedAfterburnerGeo = buildAfterburnerPlumeGeo();
 
   root.traverse((child) => {
     if (child.name.startsWith("Wheel")) wheels.push(child);
     if (child.name === "SteerFL" || child.name === "SteerFR") frontSteerPivots.push(child);
     if (child.name.startsWith("ExhaustFlame") && child instanceof THREE.Mesh) {
-      flames.push(child);
+      const u = {
+        uTime: { value: Math.random() * 10 },
+        uColor: { value: new THREE.Color(0x38bdf8) },
+        uIntensity: { value: 0 },
+        uLength: { value: 1 },
+      };
+      child.geometry = _sharedAfterburnerGeo!;
+      child.material = new THREE.ShaderMaterial({
+        vertexShader: EXHAUST_FLAME_VERT,
+        fragmentShader: EXHAUST_FLAME_FRAG,
+        uniforms: u,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      child.renderOrder = 14;
+      child.castShadow = false;
       child.visible = false;
+      flames.push(child);
+      flameUniforms.push(u);
     }
     if (child.name === "ShieldDome" && child instanceof THREE.Mesh) {
       shieldDome = child;
@@ -183,23 +675,71 @@ export function bindKartRig(root: THREE.Object3D): KartRigRefs {
     }
   });
 
-  // Ensure a translucent shield bubble exists on the kart rig (lightweight MeshBasicMaterial -> zero mid-race shader hitch!)
-  if (!shieldDome) {
-    const geo = new THREE.SphereGeometry(2.15, 16, 12);
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x38e8ff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-    shieldDome = new THREE.Mesh(geo, mat);
+  // Semi-realistic Fresnel Hex-Plasma Forcefield Shield Dome (clear interior + glowing cyan lattice rim!)
+  const shieldUniforms = {
+    uTime: { value: Math.random() * 10 },
+    uOpacity: { value: 0 },
+    uPulse: { value: 1 },
+  };
+  const shieldShaderMat = new THREE.ShaderMaterial({
+    vertexShader: SHIELD_VERT,
+    fragmentShader: SHIELD_FRAG,
+    uniforms: shieldUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  if (shieldDome) {
+    (shieldDome as THREE.Mesh).material = shieldShaderMat;
+    (shieldDome as THREE.Mesh).renderOrder = 13;
+  } else {
+    if (!_sharedShieldGeo) _sharedShieldGeo = new THREE.SphereGeometry(2.18, 24, 18);
+    shieldDome = new THREE.Mesh(_sharedShieldGeo, shieldShaderMat);
     shieldDome.name = "ShieldDome";
     shieldDome.position.set(0, 1.15, 0);
+    shieldDome.renderOrder = 13;
     shieldDome.visible = false;
     root.add(shieldDome);
   }
+
+  // 3 orbiting N2O Turbo canisters shown when holding Boost x3!
+  const turboPods: THREE.Group[] = [];
+  for (let i = 0; i < 3; i++) {
+    const pod = createTurboCanisterMesh();
+    pod.visible = false;
+    root.add(pod);
+    turboPods.push(pod);
+  }
+
+  // Crackling electric arcs when struck by Badai Petir!
+  const shockArcs = createShockArcGroup();
+  root.add(shockArcs);
+
+  // Attached 3D curved liquid tire water-splash curtains (continuous volumetric shader sheets — zero round balls or rigid spikes!)
+  if (!_sharedTireSplashGeo) _sharedTireSplashGeo = buildTireSplashSheetGeo();
+  const splashUniforms = {
+    uTime: { value: Math.random() * 10 },
+    uIntensity: { value: 0 },
+    uSpeed: { value: 0 },
+    uDrift: { value: 0 },
+  };
+  const splashMat = new THREE.ShaderMaterial({
+    vertexShader: TIRE_WATER_VERT,
+    fragmentShader: TIRE_WATER_FRAG,
+    uniforms: splashUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const splashGroup = new THREE.Group();
+  splashGroup.name = "KartWaterSplashRig";
+  const splashMesh = new THREE.Mesh(_sharedTireSplashGeo, splashMat);
+  splashMesh.renderOrder = 12;
+  splashMesh.frustumCulled = false;
+  splashGroup.add(splashMesh);
+  splashGroup.visible = false;
+  root.add(splashGroup);
 
   return {
     root,
@@ -218,8 +758,13 @@ export function bindKartRig(root: THREE.Object3D): KartRigRefs {
     wheels,
     frontSteerPivots,
     flames,
+    flameUniforms,
     shieldDome,
+    shieldUniforms,
+    turboPods,
+    shockArcs,
     blobShadow,
+    waterSplash: { group: splashGroup, uniforms: splashUniforms, intensity: 0 },
   };
 }
 
@@ -272,12 +817,19 @@ export function createKartState(
     spinKind: "oil",
     spinVisualYaw: 0,
     shieldTime: 0,
+    shockTime: 0,
+    sporeTime: 0,
+    hazardCd: 0,
     item: null,
+    itemCharges: 0,
     roulette: 0,
     missileWarn: 0,
     wrongWay: false,
     wrongWayTimer: 0,
     onIce: false,
+    inWater: false,
+    inTunnel: false,
+    onBridge: false,
     hitWall: 0,
     wallSndT: 0,
     bumpCd: 0,
@@ -408,12 +960,19 @@ export function placeKartOnGrid(k: KartState, track: TrackSplineData, slotIndex:
   k.spinKind = "oil";
   k.spinVisualYaw = 0;
   k.shieldTime = 0;
+  k.shockTime = 0;
+  k.sporeTime = 0;
+  k.hazardCd = 0;
   k.item = null;
+  k.itemCharges = 0;
   k.roulette = 0;
   k.missileWarn = 0;
   k.wrongWay = false;
   k.wrongWayTimer = 0;
   k.onIce = false;
+  k.inWater = false;
+  k.inTunnel = false;
+  k.onBridge = false;
   k.hitWall = 0;
   k.wallSndT = 0;
   k.bumpCd = 0;
@@ -465,6 +1024,16 @@ export function placeKartOnGrid(k: KartState, track: TrackSplineData, slotIndex:
   if (k.rig.shieldDome) {
     k.rig.shieldDome.visible = false;
   }
+  if (k.rig.shieldUniforms) {
+    k.rig.shieldUniforms.uOpacity.value = 0;
+  }
+  for (const pod of k.rig.turboPods) pod.visible = false;
+  if (k.rig.shockArcs) k.rig.shockArcs.visible = false;
+  if (k.rig.waterSplash) {
+    k.rig.waterSplash.intensity = 0;
+    k.rig.waterSplash.uniforms.uIntensity.value = 0;
+    k.rig.waterSplash.group.visible = false;
+  }
   for (const f of k.rig.flames) f.visible = false;
 }
 
@@ -501,6 +1070,9 @@ export function stepKartPhysics(
   if (k.launchCd > 0) k.launchCd = Math.max(0, k.launchCd - dt);
   if (k.padCd > 0) k.padCd = Math.max(0, k.padCd - dt);
   if (k.shieldTime > 0) k.shieldTime = Math.max(0, k.shieldTime - dt);
+  if (k.shockTime > 0) k.shockTime = Math.max(0, k.shockTime - dt);
+  if (k.sporeTime > 0) k.sporeTime = Math.max(0, k.sporeTime - dt);
+  if (k.hazardCd > 0) k.hazardCd = Math.max(0, k.hazardCd - dt);
 
   // Boost state
   const boosting = k.boostTime > 0;
@@ -508,8 +1080,11 @@ export function stepKartPhysics(
 
   const stat = k.char.stat;
   const baseTop = k.aiTop !== null ? k.aiTop : tuning.topSpeed * stat.topMul;
-  const topSpeed = baseTop + (boosting ? k.boostPower * (k.aiTop !== null ? k.aiBoostMul : 1) : 0);
-  const accel = tuning.accel * stat.accelMul + (boosting ? 18 : 0);
+  const waterMul = k.inWater && !boosting ? 0.93 : 1.0;
+  const shockMul = k.shockTime > 0 ? 0.72 : 1.0;
+  const sporeMul = k.sporeTime > 0 ? 0.80 : 1.0;
+  const topSpeed = baseTop * waterMul * shockMul * sporeMul + (boosting ? k.boostPower * (k.aiTop !== null ? k.aiBoostMul : 1) : 0);
+  const accel = tuning.accel * stat.accelMul * (k.shockTime > 0 ? 0.78 : 1.0) + (boosting ? 18 : 0);
 
   // Throttle & Brake
   if (!spinning && k.finishTime === null) {
@@ -632,11 +1207,11 @@ export function stepKartPhysics(
   const mvz = -Math.cos(moveDir);
   k.pos.x += (mvx * k.speed + k.bumpVx) * dt;
   k.pos.z += (mvz * k.speed + k.bumpVz) * dt;
-  const bumpDecay = Math.max(0, 1 - 7.2 * dt);
+  const bumpDecay = Math.max(0, 1 - 8.8 * dt);
   k.bumpVx *= bumpDecay;
   k.bumpVz *= bumpDecay;
-  if (Math.abs(k.bumpVx) < 0.05) k.bumpVx = 0;
-  if (Math.abs(k.bumpVz) < 0.05) k.bumpVz = 0;
+  if (Math.abs(k.bumpVx) < 0.04) k.bumpVx = 0;
+  if (Math.abs(k.bumpVz) < 0.04) k.bumpVz = 0;
 
   // Track spatial query & wall boundaries
   const q = track.nearest(k.pos.x, k.pos.z, k.lastIdx);
@@ -751,7 +1326,7 @@ export function stepKartPhysics(
     k.lzIn = lzIn;
   }
 
-  // Boost pads & Slippery Ice Zones
+  // Boost pads, Slippery Ice Zones, Shallow Water Crossings, Bridges & Tunnels
   k.onIce = false;
   if (k.grounded && track.iceZones.length > 0) {
     for (const iz of track.iceZones) {
@@ -760,6 +1335,14 @@ export function stepKartPhysics(
         break;
       }
     }
+  }
+  const prevInWater = k.inWater;
+  const wSpan = track.inWater(q.idx);
+  k.inWater = k.grounded && !!wSpan && k.gy <= (wSpan.waterY ?? 0.78) + 0.14;
+  k.inTunnel = !!track.inTunnel(q.idx);
+  k.onBridge = !!track.inBridge(q.idx);
+  if (k.inWater && !prevInWater && Math.abs(k.speed) > 9) {
+    cb?.onWaterSplash?.(k, k.pos.x, k.gy + 0.35, k.pos.z);
   }
   if (k.padCd <= 0 && k.airY < 2.2) {
     for (const pad of track.pads) {
@@ -963,31 +1546,66 @@ function syncKartVisuals(
   const clampedSteer = Math.max(-0.58, Math.min(0.58, fSteer));
   for (const pv of rig.frontSteerPivots) pv.rotation.y = clampedSteer;
 
-  // Exhaust flames colored by drift tier / boost
+  // Semi-realistic Animated Jet-Afterburner Exhaust Flames (white-hot core + Mach shock diamonds!)
   const flameActive = boosting || (k.drifting && k.chargeLv > 0);
   const flameColor =
-    k.chargeLv === 3 ? 0xc26bff : k.chargeLv === 2 ? 0xff9f1c : k.chargeLv === 1 ? 0x38bdf8 : k.char.flameHex;
-  for (const flame of rig.flames) {
+    k.chargeLv === 3 ? 0xc084fc : k.chargeLv === 2 ? 0xff922b : k.chargeLv === 1 ? 0x38bdf8 : k.char.flameHex;
+  for (let i = 0; i < rig.flames.length; i++) {
+    const flame = rig.flames[i];
+    const fu = rig.flameUniforms[i];
     flame.visible = flameActive;
-    if (flameActive) {
-      const s = 0.85 + Math.sin(raceTime * 48) * 0.25 + (boosting ? 0.55 : 0.15 * k.chargeLv);
-      flame.scale.set(1, s, 1);
-      const mat = flame.material;
-      if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshBasicMaterial) {
-        mat.color.setHex(flameColor);
-        if ("emissive" in mat && mat.emissive) mat.emissive.setHex(flameColor);
-      }
+    if (flameActive && fu) {
+      fu.uTime.value = raceTime + i * 1.37;
+      fu.uColor.value.setHex(flameColor);
+      fu.uIntensity.value = boosting ? 1.0 : (0.68 + 0.14 * k.chargeLv);
+      fu.uLength.value = (boosting ? 1.44 : 0.90 + 0.18 * k.chargeLv) + Math.sin(raceTime * 46 + i * 2.1) * 0.14;
+      flame.scale.setScalar(1);
     }
   }
 
-  // Shield energy dome
-  if (rig.shieldDome) {
-    const mat = rig.shieldDome.material as THREE.MeshBasicMaterial;
-    const wantOp = k.shieldTime > 0 ? (k.shieldTime < 1.5 ? 0.15 + Math.abs(Math.sin(raceTime * 14)) * 0.18 : 0.28) : 0;
-    mat.opacity += (wantOp - mat.opacity) * Math.min(1, 10 * dt);
-    rig.shieldDome.visible = mat.opacity > 0.02;
+  // Semi-realistic Fresnel Hex-Plasma Shield Energy Dome
+  if (rig.shieldDome && rig.shieldUniforms) {
+    const wantOp =
+      k.shieldTime > 0
+        ? k.shieldTime < 1.6
+          ? 0.42 + Math.abs(Math.sin(raceTime * 15)) * 0.46
+          : 0.88
+        : 0;
+    rig.shieldUniforms.uOpacity.value += (wantOp - rig.shieldUniforms.uOpacity.value) * Math.min(1, 11 * dt);
+    rig.shieldUniforms.uTime.value += dt;
+    rig.shieldUniforms.uPulse.value = 0.5 + 0.5 * Math.sin(raceTime * 6.5);
+    rig.shieldDome.visible = rig.shieldUniforms.uOpacity.value > 0.025;
     if (rig.shieldDome.visible) {
-      rig.shieldDome.rotation.y += dt * 1.8;
+      rig.shieldDome.rotation.y += dt * 1.4;
+      const sc = 1.0 + Math.sin(raceTime * 5.2) * 0.022;
+      rig.shieldDome.scale.setScalar(sc);
+    }
+  }
+
+  // Orbiting N2O Nitrous Canisters when carrying Turbo x3!
+  const showPods = k.item === "boost3" && k.itemCharges > 0;
+  for (let i = 0; i < rig.turboPods.length; i++) {
+    const pod = rig.turboPods[i];
+    const active = showPods && i < k.itemCharges;
+    pod.visible = active;
+    if (active) {
+      const count = Math.max(1, k.itemCharges);
+      const ang = raceTime * 3.1 + (i / count) * Math.PI * 2;
+      pod.position.set(Math.sin(ang) * 1.48, 0.96 + Math.sin(raceTime * 4.5 + i * 2) * 0.10, 0.35 + Math.cos(ang) * 1.48);
+      pod.rotation.set(0.15, ang + Math.PI * 0.5, 0);
+    }
+  }
+
+  // Crackling electric arcs when shocked by Badai Petir!
+  if (rig.shockArcs) {
+    rig.shockArcs.visible = k.shockTime > 0;
+    if (k.shockTime > 0) {
+      rig.shockArcs.rotation.y = raceTime * 16.0;
+      rig.shockArcs.rotation.x = Math.sin(raceTime * 27.0) * 0.28;
+      rig.shockArcs.scale.setScalar(0.95 + Math.sin(raceTime * 38.0) * 0.14);
+      if (Math.random() < 0.45) {
+        cb?.onSaltSpark?.(k.pos.x, k.worldY + 0.3, k.pos.z);
+      }
     }
   }
 
@@ -1159,39 +1777,187 @@ function syncKartVisuals(
   const bvx = -mvx * k.speed * 0.25;
   const bvz = -mvz * k.speed * 0.25;
 
+  const tirePlanted = k.grounded && k.hopT <= 0 && !k.inWater && Math.abs(k.worldY - k.gy) < 0.28;
+  const hardBrakeSkid = brake && !spinning && Math.abs(k.speed) > 16;
+  const isSkidding = tirePlanted && (
+    (k.drifting && Math.abs(k.speed) > 7.5) ||
+    (spinning && k.spinKind === "oil" && Math.abs(k.speed) > 5.0) ||
+    hardBrakeSkid
+  );
+
+  const offRoadNow = Math.abs(k.lateral) > track.half * 0.88;
+  const surfNow = track.def.surfaceType;
+  const emitTireSmoke = (sx: number, sy: number, sz: number, col: number, svx: number, svz: number, inten = 1.0) => {
+    if (cb?.onTireSmoke) cb.onTireSmoke(sx, sy, sz, col, svx, svz, inten);
+    else cb?.onDust?.(sx, sy, sz, col, svx, svz);
+  };
+  const tireSmokeColor = () => {
+    if (spinning) return 0x4b5563;
+    if (k.onIce) return 0xebf6ff;
+    if (surfNow === "snow") return 0xf2f7fc;
+    if (surfNow === "dirt" || offRoadNow) return track.def.dustColor;
+    if (surfNow === "volcanic") return 0x9ca3af;
+    // Authentic white-silver burning rubber tire smoke on asphalt / bridges / tunnels!
+    return 0xe6ebf0;
+  };
+
   if (k.grounded && ((k.drifting && k.hopT <= 0) || (spinning && k.spinKind === "oil")) && Math.abs(k.speed) > 8) {
-    if (k.drifting) {
-      const bigSlide = Math.abs(k.driftYaw) > 0.18;
-      if (Math.random() < (bigSlide ? 0.42 : 0.18)) {
-        const sparkC = k.chargeLv === 3 ? 0xc26bff : k.chargeLv === 2 ? 0xff9f1c : k.chargeLv === 1 ? 0x38bdf8 : track.def.dustColor;
-        const useL = Math.random() < 0.5;
-        cb?.onSpark?.(useL ? rlx : rrx, yTire + 0.12, useL ? rlz : rrz, sparkC);
+    // Pure layered semi-realistic billowing tire smoke plume behind both sliding rear tires (zero drift sparks!)
+    if (!k.inWater && tuning.smoke > 0) {
+      const smokeCol = tireSmokeColor();
+      const outerRight = k.drifting ? k.driftDir > 0 : Math.random() < 0.5;
+      const slideStr = Math.min(1.30, 0.84 + Math.abs(k.speed) / 46);
+      if (Math.random() < 0.64 * tuning.smoke) {
+        const outSign = outerRight ? 1 : -1;
+        emitTireSmoke(
+          outerRight ? rrx : rlx,
+          yTire + 0.08,
+          outerRight ? rrz : rlz,
+          smokeCol,
+          bvx * 0.48 + rx * outSign * 1.1,
+          bvz * 0.48 + rz * outSign * 1.1,
+          slideStr
+        );
+      }
+      if (Math.random() < 0.38 * tuning.smoke) {
+        const inSign = outerRight ? -1 : 1;
+        emitTireSmoke(
+          outerRight ? rlx : rrx,
+          yTire + 0.08,
+          outerRight ? rlz : rrz,
+          smokeCol,
+          bvx * 0.42 + rx * inSign * 0.8,
+          bvz * 0.42 + rz * inSign * 0.8,
+          slideStr * 0.88
+        );
       }
     }
-    if (tuning.smoke > 0 && Math.random() < 0.22 * tuning.smoke) {
-      const useR = k.drifting ? k.driftDir > 0 : Math.random() < 0.5;
-      cb?.onDust?.(useR ? rrx : rlx, yTire + 0.08, useR ? rrz : rlz, spinning ? 0x334155 : track.def.dustColor, bvx * 0.6, bvz * 0.6);
+  }
+
+  // Continuous surface-conforming dual tire skidmark ribbons (samples exact surface height under each rear tire
+  // and adapts color/width to asphalt, dirt, snow, ice, bridge, or off-road shoulder; breaks cleanly on jump/water!)
+  if (isSkidding && cb?.onSkidPoint) {
+    const offRoad = Math.abs(k.lateral) > track.half * 0.88;
+    const surf = track.def.surfaceType;
+    let skidCol = 0x13171e;
+    let skidAlpha = hardBrakeSkid && !k.drifting ? 0.40 : (0.50 + Math.min(0.14, k.chargeLv * 0.04));
+    let skidW = 0.36 * bs;
+
+    if (k.onIce) {
+      skidCol = 0xdcf4ff; // crisp frosted scratch groove on ice
+      skidAlpha = 0.60;
+      skidW = 0.26 * bs;
+    } else if (surf === "snow") {
+      skidCol = offRoad ? 0x8aa3bc : 0x7692ae; // compacted snow tire rut
+      skidAlpha = 0.48;
+      skidW = 0.38 * bs;
+    } else if (surf === "dirt" || offRoad) {
+      skidCol = track.def.id === "pantai" && offRoad ? 0x9b8259 : surf === "volcanic" ? 0x1c171b : 0x3b2718;
+      skidAlpha = 0.52;
+      skidW = 0.40 * bs;
+    } else if (k.onBridge) {
+      skidCol = 0x1f1a16;
+      skidAlpha = 0.42;
+      skidW = 0.34 * bs;
     }
+
+    const sampleTireY = (tx: number, tz: number) => {
+      const roadY = track.sampleTrackGround(tx, tz, k.lastIdx).gy;
+      if (!offRoad || k.onBridge || k.inTunnel) return roadY;
+      const gY = track.groundHeightAt(tx, tz);
+      const tOut = Math.max(0, Math.min(1, (Math.abs(k.lateral) - track.half * 0.88) / 2.2));
+      return roadY * (1 - tOut) + gY * tOut;
+    };
+
+    const flx = k.pos.x + fx * 1.04 * bs - rx * 0.94 * bs;
+    const flz = k.pos.z + fz * 1.04 * bs - rz * 0.94 * bs;
+    const frx = k.pos.x + fx * 1.04 * bs + rx * 0.94 * bs;
+    const frz = k.pos.z + fz * 1.04 * bs + rz * 0.94 * bs;
+
+    const yRL = sampleTireY(rlx, rlz) + 0.036;
+    const yRR = sampleTireY(rrx, rrz) + 0.036;
+    const yFL = sampleTireY(flx, flz) + 0.036;
+    const yFR = sampleTireY(frx, frz) + 0.036;
+
+    const frontAlpha = skidAlpha * (hardBrakeSkid || spinning ? 0.92 : 0.76);
+    const frontW = skidW * 0.78;
+    cb.onSkidPoint(k.id, 0, rlx, yRL, rlz, skidCol, skidAlpha, skidW);
+    cb.onSkidPoint(k.id, 1, rrx, yRR, rrz, skidCol, skidAlpha, skidW);
+    cb.onSkidPoint(k.id, 2, flx, yFL, flz, skidCol, frontAlpha, frontW);
+    cb.onSkidPoint(k.id, 3, frx, yFR, frz, skidCol, frontAlpha, frontW);
+  } else {
+    cb?.onSkidBreak?.(k.id);
+  }
+  // Smoothly animate attached 3D curved liquid water-curtain sheets on tires when driving through shallow river
+  if (rig.waterSplash) {
+    const ws = rig.waterSplash;
+    const wantSplash = k.inWater && k.grounded && Math.abs(k.speed) > 3.5
+      ? Math.min(1.0, (Math.abs(k.speed) - 3.0) / 22.0) * (k.drifting ? 1.15 : 1.0)
+      : 0;
+    ws.intensity += (Math.min(1.15, wantSplash) - ws.intensity) * Math.min(1, dt * (wantSplash > ws.intensity ? 12.0 : 8.5));
+    ws.group.visible = ws.intensity > 0.025;
+    if (ws.group.visible) {
+      ws.uniforms.uTime.value += dt;
+      ws.uniforms.uIntensity.value = ws.intensity;
+      ws.uniforms.uSpeed.value = Math.min(1.3, Math.abs(k.speed) / 28);
+      ws.uniforms.uDrift.value = k.drifting ? k.driftDir * 0.85 : 0;
+      ws.group.position.set(0, (k.gy - root.position.y) + 0.02, 0);
+    }
+  }
+
+  if (k.inWater && k.grounded && Math.abs(k.speed) > 5.0) {
+    const spdF = Math.min(1.2, Math.abs(k.speed) / 26);
+    const driftBoost = k.drifting ? 1.2 : 1.0;
+
+    // Soft airy drifting water-mist clouds & fine spray detaching behind the curling 3D liquid sheets!
+    const mistProb = Math.min(0.62, 0.28 + spdF * 0.34);
+    if (Math.random() < mistProb) {
+      const outV = (2.1 + spdF * 1.5) * driftBoost;
+      const upV = (1.6 + spdF * 1.3) * driftBoost;
+      const inten = (0.78 + spdF * 0.25) * driftBoost;
+      if (Math.random() < 0.72) {
+        cb?.onWaterSpray?.(rlx - fx * 0.55 - rx * 0.38, yTire + 0.32, rlz - fz * 0.55 - rz * 0.38, bvx * 0.45 - rx * outV, upV, bvz * 0.45 - rz * outV, inten);
+      }
+      if (Math.random() < 0.72) {
+        cb?.onWaterSpray?.(rrx - fx * 0.55 + rx * 0.38, yTire + 0.32, rrz - fz * 0.55 + rz * 0.38, bvx * 0.45 + rx * outV, upV, bvz * 0.45 + rz * outV, inten);
+      }
+    }
+
+    // Smooth overlapping organic frothy liquid wake trails right behind both rear tires on the water surface
     k.skidT += dt;
-    if (k.skidT > 0.055) {
+    if (k.skidT > (k.drifting ? 0.06 : 0.075)) {
       k.skidT = 0;
-      cb?.onSkid?.(rlx, k.gy + 0.04, rlz, moveDir);
-      cb?.onSkid?.(rrx, k.gy + 0.04, rrz, moveDir);
+      const wSurfY = k.gy + 0.165;
+      cb?.onWaterWake?.(rlx - fx * 0.9, wSurfY, rlz - fz * 0.9, moveDir, 0.85 + spdF * 0.25);
+      cb?.onWaterWake?.(rrx - fx * 0.9, wSurfY, rrz - fz * 0.9, moveDir, 0.85 + spdF * 0.25);
     }
   }
-  if (k.grounded && tuning.smoke > 0 && !k.drifting && Math.abs(k.speed) > 24 && Math.random() < 0.05 * tuning.smoke) {
-    cb?.onDust?.(k.pos.x - fx * 1.25, yTire + 0.08, k.pos.z - fz * 1.25, track.def.dustColor, bvx, bvz);
-  }
-  if (k.grounded && tuning.smoke > 0 && !spinning && k.finishTime === null && gas && k.speed >= 0 && k.speed < 8 && Math.random() < 0.25 * tuning.smoke) {
+  // High-speed road dust wake (subtle on asphalt, richer off-road/dirt/snow)
+  if (k.grounded && tuning.smoke > 0 && !k.drifting && !k.inWater && Math.abs(k.speed) > 22 && Math.random() < (offRoadNow || surfNow === "dirt" || surfNow === "snow" ? 0.24 : 0.08) * tuning.smoke) {
     const useL = Math.random() < 0.5;
-    cb?.onDust?.(useL ? rlx : rrx, yTire + 0.08, useL ? rlz : rrz, track.def.dustColor, bvx, bvz);
+    emitTireSmoke(useL ? rlx : rrx, yTire + 0.08, useL ? rlz : rrz, offRoadNow || surfNow === "dirt" || surfNow === "snow" ? track.def.dustColor : 0xdce2e8, bvx * 0.5, bvz * 0.5, 0.78);
   }
-  if (k.grounded && !spinning && brake && k.speed > 20 && Math.random() < 0.2) {
+  // Launch acceleration tire smoke / dust from twin rear tires
+  if (k.grounded && tuning.smoke > 0 && !spinning && k.finishTime === null && gas && k.speed >= 0 && k.speed < 9 && Math.random() < 0.36 * tuning.smoke) {
     const useL = Math.random() < 0.5;
-    cb?.onSpark?.(useL ? rlx : rrx, yTire + 0.1, useL ? rlz : rrz, 0xdddddd);
+    emitTireSmoke(useL ? rlx : rrx, yTire + 0.08, useL ? rlz : rrz, tireSmokeColor(), bvx * 0.6 - fx * 1.4, bvz * 0.6 - fz * 1.4, 0.85);
   }
-  if (boosting && Math.random() < 0.18) {
-    cb?.onSpark?.(k.pos.x - fx * 1.45, yTire + 0.25, k.pos.z - fz * 1.45, k.char.boostHex);
+  // Hard braking: realistic white-gray locked-tire smoke (instead of cartoon sparks!)
+  if (k.grounded && tuning.smoke > 0 && !spinning && !k.inWater && brake && k.speed > 17 && Math.random() < 0.42 * tuning.smoke) {
+    const useL = Math.random() < 0.5;
+    emitTireSmoke(useL ? rlx : rrx, yTire + 0.08, useL ? rlz : rrz, tireSmokeColor(), bvx * 0.4, bvz * 0.4, 0.92);
+  }
+  // Boost afterburner: realistic wispy hot exhaust smoke trailing cleanly behind twin jet flames (zero stray sparks!)
+  if (boosting && tuning.smoke > 0 && Math.random() < 0.36 * tuning.smoke) {
+    const exSide = Math.random() < 0.5 ? -0.46 : 0.46;
+    const exX = k.pos.x - fx * 1.48 * bs + rx * exSide * bs;
+    const exZ = k.pos.z - fz * 1.48 * bs + rz * exSide * bs;
+    cb?.onExhaustSmoke?.(
+      exX, yTire + 0.40, exZ,
+      -fx * 2.8 + bvx * 0.35,
+      -fz * 2.8 + bvz * 0.35,
+      false
+    );
   }
 }
 
@@ -1232,58 +1998,173 @@ export function animateIdleDriver(k: KartState, elapsed: number, revving = 0) {
   }
 }
 
+interface ObbContact {
+  nx: number;
+  nz: number;
+  pen: number;
+  midX: number;
+  midZ: number;
+}
+
+// Exact 2D Oriented Bounding Box (SAT) kart-to-kart contact test:
+// Matches real tire-to-tire width & bumper-to-bumper length (no invisible side forcefield & no bumper clipping!)
+function testKartObb(a: KartState, b: KartState): ObbContact | null {
+  const sA = a.char.scale || 1;
+  const sB = b.char.scale || 1;
+  const dx = b.pos.x - a.pos.x;
+  const dz = b.pos.z - a.pos.z;
+  const maxR = 2.02 * (sA + sB);
+  const d2 = dx * dx + dz * dz;
+  if (d2 >= maxR * maxR || d2 < 1e-6) return null;
+
+  const hA = a.heading + a.driftYaw * 0.45;
+  const hB = b.heading + b.driftYaw * 0.45;
+  const fAx = -Math.sin(hA), fAz = -Math.cos(hA);
+  const rAx = Math.cos(hA), rAz = -Math.sin(hA);
+  const fBx = -Math.sin(hB), fBz = -Math.cos(hB);
+  const rBx = Math.cos(hB), rBz = -Math.sin(hB);
+
+  const hwA = 1.08 * sA, hlA = 1.62 * sA;
+  const hwB = 1.08 * sB, hlB = 1.62 * sB;
+
+  let minPen = 1e9;
+  let bestNx = 0;
+  let bestNz = 0;
+  let bestEA = 0;
+
+  const axes: [number, number][] = [
+    [rAx, rAz],
+    [fAx, fAz],
+    [rBx, rBz],
+    [fBx, fBz],
+  ];
+
+  for (let i = 0; i < 4; i++) {
+    let ax = axes[i][0];
+    let az = axes[i][1];
+    const centerProj = dx * ax + dz * az;
+    const dist = Math.abs(centerProj);
+    const eA = hwA * Math.abs(rAx * ax + rAz * az) + hlA * Math.abs(fAx * ax + fAz * az);
+    const eB = hwB * Math.abs(rBx * ax + rBz * az) + hlB * Math.abs(fBx * ax + fBz * az);
+    const pen = eA + eB - dist;
+    if (pen <= 0) return null;
+    if (pen < minPen) {
+      minPen = pen;
+      if (centerProj < 0) {
+        ax = -ax;
+        az = -az;
+      }
+      bestNx = ax;
+      bestNz = az;
+      bestEA = eA;
+    }
+  }
+
+  const contactDist = Math.max(0.2, bestEA - minPen * 0.5);
+  return {
+    nx: bestNx,
+    nz: bestNz,
+    pen: minPen,
+    midX: a.pos.x + bestNx * contactDist,
+    midZ: a.pos.z + bestNz * contactDist,
+  };
+}
+
 export function resolveKartCollisions(
   racers: KartState[],
   dt: number,
   raceTime: number,
-  cb?: KartPhysicsCallbacks
+  cb?: KartPhysicsCallbacks,
+  track?: TrackSplineData
 ) {
   if (racers.length < 2) return;
+
+  // Decrement per-kart bump cooldown ONCE per physics step (not once per pair!)
   for (let i = 0; i < racers.length; i++) {
-    for (let j = i + 1; j < racers.length; j++) {
-      const a = racers[i];
-      const b = racers[j];
-      if (a.finishTime !== null || b.finishTime !== null) continue;
-      if (a.bumpCd > 0) a.bumpCd = Math.max(0, a.bumpCd - dt);
-      if (b.bumpCd > 0) b.bumpCd = Math.max(0, b.bumpCd - dt);
+    if (racers[i].bumpCd > 0) racers[i].bumpCd = Math.max(0, racers[i].bumpCd - dt);
+  }
 
-      if (Math.abs(a.worldY - b.worldY) > 2.2) continue;
+  // 2-pass iterative OBB solver cleanly resolves multi-kart squeezes & side-by-side contact without jitter
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 0; i < racers.length; i++) {
+      for (let j = i + 1; j < racers.length; j++) {
+        const a = racers[i];
+        const b = racers[j];
+        if (a.finishTime !== null || b.finishTime !== null) continue;
+        if (Math.abs(a.worldY - b.worldY) > 1.85) continue;
 
-      const minD = kartHitbox(a).R + kartHitbox(b).R;
-      const dx = b.pos.x - a.pos.x;
-      const dz = b.pos.z - a.pos.z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 >= minD * minD || d2 < 0.0001) continue;
+        const contact = testKartObb(a, b);
+        if (!contact) continue;
 
-      const d = Math.sqrt(d2);
-      const nx = dx / d;
-      const nz = dz / d;
-      const overlap = minD - d;
+        const { nx, nz, pen, midX, midZ } = contact;
 
-      let mA = (a.char.mass || 1) / Math.max(0.6, a.char.stat.wallMul);
-      let mB = (b.char.mass || 1) / Math.max(0.6, b.char.stat.wallMul);
-      if (a.boostTime > 0 && b.boostTime <= 0) mA *= 1.65;
-      else if (b.boostTime > 0 && a.boostTime <= 0) mB *= 1.65;
-      if (a.shieldTime > 0 && b.shieldTime <= 0) mA *= 2.0;
-      else if (b.shieldTime > 0 && a.shieldTime <= 0) mB *= 2.0;
-      const shareA = mB / (mA + mB);
-      const shareB = mA / (mA + mB);
+        // Effective mass: heavy characters (Cangkang Besi), boosting karts & shielded karts hold their line better!
+        let mA = (a.char.mass || 1) / Math.max(0.65, a.char.stat.wallMul);
+        let mB = (b.char.mass || 1) / Math.max(0.65, b.char.stat.wallMul);
+        if (a.boostTime > 0 && b.boostTime <= 0) mA *= 1.55;
+        else if (b.boostTime > 0 && a.boostTime <= 0) mB *= 1.55;
+        if (a.shieldTime > 0 && b.shieldTime <= 0) mA *= 2.0;
+        else if (b.shieldTime > 0 && a.shieldTime <= 0) mB *= 2.0;
+        const shareA = mB / (mA + mB);
+        const shareB = mA / (mA + mB);
 
-      const softPush = overlap * 0.72;
-      a.pos.x -= nx * softPush * shareA;
-      a.pos.z -= nz * softPush * shareA;
-      b.pos.x += nx * softPush * shareB;
-      b.pos.z += nz * softPush * shareB;
+        // Smooth positional separation with tiny 0.02m slop (prevents overlap without snappy teleporting!)
+        const corr = Math.max(0, pen - 0.02) * (iter === 0 ? 0.65 : 0.45);
+        if (corr > 0) {
+          a.pos.x -= nx * corr * shareA;
+          a.pos.z -= nz * corr * shareA;
+          b.pos.x += nx * corr * shareB;
+          b.pos.z += nz * corr * shareB;
 
-      const dirA = a.heading + a.driftOffset;
-      const dirB = b.heading + b.driftOffset;
-      const avx = -Math.sin(dirA) * a.speed + a.bumpVx;
-      const avz = -Math.cos(dirA) * a.speed + a.bumpVz;
-      const bvx = -Math.sin(dirB) * b.speed + b.bumpVx;
-      const bvz = -Math.cos(dirB) * b.speed + b.bumpVz;
-      const relN = (bvx - avx) * nx + (bvz - avz) * nz;
+          // Keep pushed karts cleanly inside road borders so a rival never shoves you through walls/railings
+          if (track) {
+            for (const k of [a, b]) {
+              const q = track.nearest(k.pos.x, k.pos.z, k.lastIdx);
+              k.lastIdx = q.idx;
+              k.lateral = q.lateral;
+              const lim = track.half - 1.05 * (k.char.scale || 1);
+              if (Math.abs(q.lateral) > lim) {
+                const tn = track.normals[q.idx];
+                const sgn = Math.sign(q.lateral);
+                const over = Math.abs(q.lateral) - lim;
+                k.pos.x -= tn.x * over * sgn;
+                k.pos.z -= tn.z * over * sgn;
+                k.lateral = lim * sgn;
+              }
+            }
+          }
 
-      if (relN < 1.8 && (a.bumpCd <= 0 || b.bumpCd <= 0)) {
+          // Immediately sync visual meshes on the same frame so bumpers/wheels never visually clip!
+          a.rig.root.position.x = a.pos.x;
+          a.rig.root.position.z = a.pos.z;
+          b.rig.root.position.x = b.pos.x;
+          b.rig.root.position.z = b.pos.z;
+        }
+
+        // Only apply impulse & effects on pass 0
+        if (iter > 0) continue;
+
+        const dirA = a.heading + a.driftOffset;
+        const dirB = b.heading + b.driftOffset;
+        const avx = -Math.sin(dirA) * a.speed + a.bumpVx;
+        const avz = -Math.cos(dirA) * a.speed + a.bumpVz;
+        const bvx = -Math.sin(dirB) * b.speed + b.bumpVx;
+        const bvz = -Math.cos(dirB) * b.speed + b.bumpVz;
+        const relN = (bvx - avx) * nx + (bvz - avz) * nz;
+
+        if (relN >= 0.45) continue;
+
+        const vClose = Math.max(0, -relN);
+        const fxA = -Math.sin(a.heading), fzA = -Math.cos(a.heading);
+        const rxA = Math.cos(a.heading), rzA = -Math.sin(a.heading);
+        const fxB = -Math.sin(b.heading), fzB = -Math.cos(b.heading);
+        const rxB = Math.cos(b.heading), rzB = -Math.sin(b.heading);
+        const fwdDot = nx * fxA + nz * fzA;
+        const sideA = nx * rxA + nz * rzA;
+        const sideB = nx * rxB + nz * rzB;
+        const isRearEnd = Math.abs(fwdDot) > 0.62;
+
+        // Cancel existing inward bump velocity along contact normal
         const inA = a.bumpVx * nx + a.bumpVz * nz;
         if (inA > 0) {
           a.bumpVx -= nx * inA;
@@ -1295,108 +2176,134 @@ export function resolveKartCollisions(
           b.bumpVz -= nz * inB;
         }
 
-        const vClose = Math.max(0, -relN);
-        const imp = Math.min(18.5, Math.max(8.8, vClose * 1.48 + overlap * 6.2));
-        a.bumpVx = Math.max(-18, Math.min(18, a.bumpVx - nx * imp * shareA));
-        a.bumpVz = Math.max(-18, Math.min(18, a.bumpVz - nz * imp * shareA));
-        b.bumpVx = Math.max(-18, Math.min(18, b.bumpVx + nx * imp * shareB));
-        b.bumpVz = Math.max(-18, Math.min(18, b.bumpVz + nz * imp * shareB));
+        // Natural proportional impulse: gentle side rub stays smooth & weighty, hard slam feels punchy!
+        const hasShieldBash =
+          (a.shieldTime > 0 && b.shieldTime <= 0 && b.spinTime <= 0) ||
+          (b.shieldTime > 0 && a.shieldTime <= 0 && a.spinTime <= 0);
+        const hasBoostRam =
+          (a.boostTime > 0 && b.boostTime <= 0 && vClose > 4.0) ||
+          (b.boostTime > 0 && a.boostTime <= 0 && vClose > 4.0);
 
-        const fxA = -Math.sin(a.heading);
-        const fzA = -Math.cos(a.heading);
-        const rxA = Math.cos(a.heading);
-        const rzA = -Math.sin(a.heading);
-        const rxB = Math.cos(b.heading);
-        const rzB = -Math.sin(b.heading);
-        const fwdDot = nx * fxA + nz * fzA;
-        const sideA = nx * rxA + nz * rzA;
-        const sideB = nx * rxB + nz * rzB;
+        let imp: number;
+        if (isRearEnd && !hasShieldBash) {
+          // Rear-ending: transfer forward momentum smoothly ("bump-draft") instead of reverse pinball bounce!
+          const rear = fwdDot > 0 ? a : b;
+          const front = fwdDot > 0 ? b : a;
+          const shareFront = fwdDot > 0 ? shareB : shareA;
+          const shareRear = fwdDot > 0 ? shareA : shareB;
+          const speedDiff = Math.max(0, rear.speed - front.speed);
+          const dv = Math.min(6.2, speedDiff * 0.62 + 0.55);
+          front.speed += dv * shareFront * 0.85;
+          rear.speed = Math.max(front.speed * 0.90, rear.speed - dv * shareRear * 0.78);
 
-        if (fwdDot > 0.42 && a.speed > b.speed) {
-          const dv = Math.min(4.5, (a.speed - b.speed) * 0.38);
-          b.speed += dv * shareB * 1.35;
-          a.speed *= 1 - 0.10 * shareA;
-        } else if (fwdDot < -0.42 && b.speed > a.speed) {
-          const dv = Math.min(4.5, (b.speed - a.speed) * 0.38);
-          a.speed += dv * shareA * 1.35;
-          b.speed *= 1 - 0.10 * shareB;
+          // Gentle lateral glance off the bumper if off-center so rear kart naturally slides past instead of sticking!
+          const rearSide = fwdDot > 0 ? sideA : -sideB;
+          const glance = (Math.abs(rearSide) > 0.08 ? Math.sign(rearSide) : (rear.lateral >= 0 ? -1 : 1)) * Math.min(3.8, 0.8 + speedDiff * 0.28);
+          const rRx = fwdDot > 0 ? rxA : rxB;
+          const rRz = fwdDot > 0 ? rzA : rzB;
+          rear.bumpVx = Math.max(-12, Math.min(12, rear.bumpVx - rRx * glance * shareRear));
+          rear.bumpVz = Math.max(-12, Math.min(12, rear.bumpVz - rRz * glance * shareRear));
+          front.bumpVx = Math.max(-12, Math.min(12, front.bumpVx + rRx * glance * 0.45 * shareFront));
+          front.bumpVz = Math.max(-12, Math.min(12, front.bumpVz + rRz * glance * 0.45 * shareFront));
+
+          imp = Math.min(11.0, speedDiff * 0.85 + pen * 3.2);
+          // Natural longitudinal G-force jolt on drivers & suspension
+          rear.torsoPitchV -= Math.min(2.8, 0.7 + imp * 0.20);
+          front.torsoPitchV += Math.min(2.8, 0.7 + imp * 0.20);
         } else {
-          a.speed *= 1 - 0.05 * shareA;
-          b.speed *= 1 - 0.05 * shareB;
+          // Side-by-side fender rubbing or angled slam: smooth proportional separation!
+          const restit = hasShieldBash ? 1.45 : hasBoostRam ? 1.28 : 1.05;
+          imp = Math.min(14.0, (vClose * 1.15 + Math.max(0, pen - 0.03) * 3.8 + (vClose > 1.2 ? 1.2 : 0.5)) * restit);
+          const pushScale = hasShieldBash ? 1.25 : 0.92;
+          a.bumpVx = Math.max(-14, Math.min(14, a.bumpVx - nx * imp * pushScale * shareA));
+          a.bumpVz = Math.max(-14, Math.min(14, a.bumpVz - nz * imp * pushScale * shareA));
+          b.bumpVx = Math.max(-14, Math.min(14, b.bumpVx + nx * imp * pushScale * shareB));
+          b.bumpVz = Math.max(-14, Math.min(14, b.bumpVz + nz * imp * pushScale * shareB));
+
+          // Minimal natural tire-rub scrub (keeps race flow smooth instead of stalling!)
+          const scrub = Math.min(0.06, 0.012 + vClose * 0.0045);
+          a.speed *= 1 - scrub * shareA;
+          b.speed *= 1 - scrub * shareB;
+
+          // Smooth lateral slip nudge instead of jerky instant heading teleport!
+          a.driftOffset = Math.max(-0.55, Math.min(0.55, a.driftOffset - sideA * Math.min(0.11, imp * 0.011) * shareA));
+          b.driftOffset = Math.max(-0.55, Math.min(0.55, b.driftOffset + sideB * Math.min(0.11, imp * 0.011) * shareB));
         }
 
-        // Classic arcade Shield Bash & Boost Ram knockback + bouncy kart hop!
+        // Shield Bash & Hard Boost Ram reactions (gentle side brushes NEVER launch karts into the air!)
         let bash = false;
         if (a.shieldTime > 0 && b.shieldTime <= 0 && b.spinTime <= 0) {
           a.shieldTime = 0;
-          b.spinTime = 0.78 * b.char.stat.spinMul;
+          b.spinTime = 0.74 * b.char.stat.spinMul;
           b.spinDur = b.spinTime;
           b.spinKind = "heavy";
           b.spinDir = sideB >= 0 ? 1 : -1;
           b.boostTime = 0;
           b.drifting = false;
           b.grounded = false;
-          b.worldY = b.gy + 0.1;
-          b.vy = 4.2;
-          b.landSquash = 0.22;
+          b.worldY = b.gy + 0.08;
+          b.vy = 3.8;
+          b.landSquash = 0.20;
           bash = true;
         } else if (b.shieldTime > 0 && a.shieldTime <= 0 && a.spinTime <= 0) {
           b.shieldTime = 0;
-          a.spinTime = 0.78 * a.char.stat.spinMul;
+          a.spinTime = 0.74 * a.char.stat.spinMul;
           a.spinDur = a.spinTime;
           a.spinKind = "heavy";
           a.spinDir = sideA >= 0 ? -1 : 1;
           a.boostTime = 0;
           a.drifting = false;
           a.grounded = false;
-          a.worldY = a.gy + 0.1;
-          a.vy = 4.2;
-          a.landSquash = 0.22;
+          a.worldY = a.gy + 0.08;
+          a.vy = 3.8;
+          a.landSquash = 0.20;
           bash = true;
-        } else if (imp > 10.5) {
-          // Snappy arcade mini-hop on heavy kart-to-kart slam!
-          if (a.grounded && shareA > 0.42) {
+        } else if (imp > 9.2 && (vClose > 6.5 || hasBoostRam)) {
+          // Only truly heavy rams cause a crisp low suspension hop (max 2.3m/s — planted & tactile!)
+          if (a.grounded && shareA > 0.48) {
             a.grounded = false;
-            a.worldY = a.gy + 0.05;
-            a.vy = Math.min(3.8, (1.9 + imp * 0.10) * shareA * 1.4);
+            a.worldY = a.gy + 0.04;
+            a.vy = Math.min(2.3, (1.2 + (imp - 9.2) * 0.22) * shareA);
           }
-          if (b.grounded && shareB > 0.42) {
+          if (b.grounded && shareB > 0.48) {
             b.grounded = false;
-            b.worldY = b.gy + 0.05;
-            b.vy = Math.min(3.8, (1.9 + imp * 0.10) * shareB * 1.4);
+            b.worldY = b.gy + 0.04;
+            b.vy = Math.min(2.3, (1.2 + (imp - 9.2) * 0.22) * shareB);
           }
-          a.landSquash = Math.max(a.landSquash, 0.16 * shareA);
-          b.landSquash = Math.max(b.landSquash, 0.16 * shareB);
-          if (a.boostTime > 0 && b.boostTime <= 0 && shareB > 0.55) {
+          a.landSquash = Math.max(a.landSquash, Math.min(0.14, imp * 0.012) * shareA);
+          b.landSquash = Math.max(b.landSquash, Math.min(0.14, imp * 0.012) * shareB);
+          if (hasBoostRam && a.boostTime > 0 && b.boostTime <= 0 && shareB > 0.54) {
             b.drifting = false;
             b.charge = 0;
             bash = true;
-          } else if (b.boostTime > 0 && a.boostTime <= 0 && shareA > 0.55) {
+          } else if (hasBoostRam && b.boostTime > 0 && a.boostTime <= 0 && shareA > 0.54) {
             a.drifting = false;
             a.charge = 0;
             bash = true;
           }
         }
 
-        const rollKick = Math.min(5.2, imp * 0.42);
-        const sDirA = Math.abs(sideA) > 0.15 ? sideA : 0.45;
-        const sDirB = Math.abs(sideB) > 0.15 ? sideB : 0.45;
+        // Expressive, proportional physical reaction on chassis roll, suspension & driver torso/eyestalks!
+        const rollKick = Math.min(4.2, imp * 0.34);
+        const sDirA = Math.abs(sideA) > 0.12 ? Math.sign(sideA) : 0;
+        const sDirB = Math.abs(sideB) > 0.12 ? Math.sign(sideB) : 0;
         a.rollV -= sDirA * rollKick * shareA;
         b.rollV += sDirB * rollKick * shareB;
-        a.suspV -= 2.9 * shareA;
-        b.suspV -= 2.9 * shareB;
-        if (!a.drifting) a.heading += sideA * 0.075 * shareA;
-        if (!b.drifting) b.heading -= sideB * 0.075 * shareB;
+        a.torsoRollV -= sDirA * rollKick * 0.65 * shareA;
+        b.torsoRollV += sDirB * rollKick * 0.65 * shareB;
+        a.stalkRollV -= sDirA * rollKick * 0.95 * shareA;
+        b.stalkRollV += sDirB * rollKick * 0.95 * shareB;
+        const suspKick = Math.min(2.6, 0.5 + imp * 0.18);
+        a.suspV -= suspKick * shareA;
+        b.suspV -= suspKick * shareB;
 
-        a.bumpCd = 0.20;
-        b.bumpCd = 0.20;
-        a.hitWall = Math.max(a.hitWall, 0.24);
-        b.hitWall = Math.max(b.hitWall, 0.24);
-
-        const midX = (a.pos.x + b.pos.x) * 0.5;
-        const midY = (a.worldY + b.worldY) * 0.5 + 0.55;
-        const midZ = (a.pos.z + b.pos.z) * 0.5;
-        cb?.onKartBump?.(a, b, imp, midX, midY, midZ, bash);
+        // Fire SFX/sparks callback whenever karts make contact & cooldown ready (eliminates jitter spam!)
+        if ((imp > 0.9 || bash) && (a.bumpCd <= 0 || b.bumpCd <= 0 || bash)) {
+          a.bumpCd = bash ? 0.28 : 0.18;
+          b.bumpCd = bash ? 0.28 : 0.18;
+          const midY = (a.worldY + b.worldY) * 0.5 + 0.52;
+          cb?.onKartBump?.(a, b, imp, midX, midY, midZ, bash);
+        }
       }
     }
   }

@@ -1249,13 +1249,17 @@ export default class RealisticEnvironment extends RE.Component {
       const nm = obj.name || "";
 
       if (nm.startsWith("ExhaustFlame")) {
-        obj.material = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(charDef.flameHex),
-          transparent: true,
-          opacity: 0.9,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
+        if (obj.material instanceof THREE.ShaderMaterial && obj.material.uniforms?.uColor) {
+          obj.material.uniforms.uColor.value.setHex(charDef.flameHex);
+        } else {
+          obj.material = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(charDef.flameHex),
+            transparent: true,
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+        }
         obj.castShadow = false;
         return;
       }

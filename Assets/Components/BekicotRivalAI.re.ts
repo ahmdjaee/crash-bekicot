@@ -3,7 +3,9 @@ import * as RE from "rogue-engine";
 import { AI_PROFILES, DifficultyConfig } from "../Scripts/BekicotConfig";
 import { KartInput, KartState } from "../Scripts/BekicotKartPhysics";
 import { TrackSplineData } from "../Scripts/TrackSpline";
-import { CrateEntry, OilEntry } from "./BekicotItemSystem.re";
+import { CrateEntry, HazardAvoidPoint, OilEntry } from "./BekicotItemSystem.re";
+
+export type AvoidableEntry = OilEntry | HazardAvoidPoint;
 
 export function computeAIInput(
   k: KartState,
@@ -11,7 +13,7 @@ export function computeAIInput(
   diffCfg: DifficultyConfig,
   playerProgress: number,
   racers: KartState[],
-  oils: OilEntry[],
+  hazards: AvoidableEntry[],
   crates: CrateEntry[],
   dt: number
 ): KartInput {
@@ -63,19 +65,24 @@ export function computeAIInput(
   }
   if (!nearWall && !k.item && k.roulette <= 0) {
     let bestDi = 99;
+    let bestLatDist = 1e9;
+    let chosenLat: number | null = null;
     for (const b of crates) {
       if (!b.active) continue;
       const di = (b.idx - k.lastIdx + N) % N;
-      if (di >= 3 && di <= 15 && di < bestDi) {
+      if (di < 3 || di > 15) continue;
+      const bLat =
+        (b.obj.position.x - track.pts[b.idx].x) * track.normals[b.idx].x +
+        (b.obj.position.z - track.pts[b.idx].z) * track.normals[b.idx].z;
+      const latDist = Math.abs(bLat - k.lateral);
+      if (latDist >= track.half * 0.82) continue;
+      if (di < bestDi || (di === bestDi && latDist < bestLatDist)) {
         bestDi = di;
-        const bLat =
-          (b.obj.position.x - track.pts[b.idx].x) * track.normals[b.idx].x +
-          (b.obj.position.z - track.pts[b.idx].z) * track.normals[b.idx].z;
-        if (Math.abs(bLat - k.lateral) < track.half * 0.75) {
-          laneTarget = bLat;
-        }
+        bestLatDist = latDist;
+        chosenLat = bLat;
       }
     }
+    if (chosenLat !== null) laneTarget = chosenLat;
   }
 
   // 3. Aggressive side-by-side body check & blocking
@@ -97,19 +104,24 @@ export function computeAIInput(
     }
   }
 
-  // 4. Dodge oil puddles ahead
-  if (oils.length > 0) {
+  // 4. Dodge oil puddles, armed TNT mines, and active dynamic biome hazards ahead
+  if (hazards.length > 0) {
     const fx = -Math.sin(k.heading);
     const fz = -Math.cos(k.heading);
-    for (const o of oils) {
-      const odx = o.mesh.position.x - k.pos.x;
-      const odz = o.mesh.position.z - k.pos.z;
-      if (odx * odx + odz * odz < 18 * 18 && odx * fx + odz * fz > 0) {
+    for (const h of hazards) {
+      const hx = "mesh" in h ? h.mesh.position.x : h.x;
+      const hz = "mesh" in h ? h.mesh.position.z : h.z;
+      const hr = "mesh" in h ? 2.2 : h.r;
+      const odx = hx - k.pos.x;
+      const odz = hz - k.pos.z;
+      const lookDist = 18 + hr;
+      if (odx * odx + odz * odz < lookDist * lookDist && odx * fx + odz * fz > 0) {
         const oLat =
-          (o.mesh.position.x - track.pts[k.lastIdx].x) * track.normals[k.lastIdx].x +
-          (o.mesh.position.z - track.pts[k.lastIdx].z) * track.normals[k.lastIdx].z;
-        if (Math.abs(oLat - laneTarget) < 3.4) {
-          laneTarget = oLat > 0 ? Math.max(-track.half + 2.5, oLat - 4.2) : Math.min(track.half - 2.5, oLat + 4.2);
+          (hx - track.pts[k.lastIdx].x) * track.normals[k.lastIdx].x +
+          (hz - track.pts[k.lastIdx].z) * track.normals[k.lastIdx].z;
+        const margin = Math.max(3.4, hr + 1.4);
+        if (Math.abs(oLat - laneTarget) < margin) {
+          laneTarget = oLat > 0 ? Math.max(-track.half + 2.5, oLat - (margin + 0.9)) : Math.min(track.half - 2.5, oLat + (margin + 0.9));
         }
       }
     }

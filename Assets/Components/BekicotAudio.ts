@@ -45,6 +45,7 @@ export class BekicotAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private reverbSend: GainNode | null = null;
+  private reverbFb: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private pinkBuf: AudioBuffer | null = null;
   private brownBuf: AudioBuffer | null = null;
@@ -82,6 +83,18 @@ export class BekicotAudioEngine {
   private iceGain: GainNode | null = null;
   private gravelFilter: BiquadFilterNode | null = null;
   private gravelGain: GainNode | null = null;
+  private waterFilter: BiquadFilterNode | null = null;
+  private waterGain: GainNode | null = null;
+
+  // Continuous clinging high-voltage lightning shock arc & corona sizzle
+  private shockOsc1: OscillatorNode | null = null;
+  private shockOsc2: OscillatorNode | null = null;
+  private shockBand: BiquadFilterNode | null = null;
+  private shockNoiseSrc: AudioBufferSourceNode | null = null;
+  private shockSizzleFilter: BiquadFilterNode | null = null;
+  private shockLfo: OscillatorNode | null = null;
+  private shockGain: GainNode | null = null;
+  private nextShockZapTime = 0;
 
   // Biome-adaptive environmental ambience
   private ambSrc: AudioBufferSourceNode | null = null;
@@ -144,6 +157,7 @@ export class BekicotAudioEngine {
 
       this.masterGain = master;
       this.reverbSend = slapIn;
+      this.reverbFb = slapFb;
 
       // Pre-generate 3-second seamless noise buffers (White, Pink, Brown)
       const len = ctx.sampleRate * 3;
@@ -173,6 +187,7 @@ export class BekicotAudioEngine {
       this.setupEngine(ctx, master);
       this.setupWind(ctx, master);
       this.setupTires(ctx, master);
+      this.setupShock(ctx, master);
       this.setupBiomeAmbience(ctx, master);
       this.setBiome(this.activeBiome);
     } catch {
@@ -384,6 +399,17 @@ export class BekicotAudioEngine {
     gravF.connect(gravG);
     gravG.connect(dest);
 
+    // Shallow river water hydroplane & splash rush layer (Ngarai Tirta!)
+    const watF = ctx.createBiquadFilter();
+    watF.type = "bandpass";
+    watF.frequency.value = 1350;
+    watF.Q.value = 0.85;
+    const watG = ctx.createGain();
+    watG.gain.value = 0;
+    tireSrc.connect(watF);
+    watF.connect(watG);
+    watG.connect(dest);
+
     tireSrc.start();
     lfo.start();
 
@@ -397,6 +423,116 @@ export class BekicotAudioEngine {
     this.iceGain = iceG;
     this.gravelFilter = gravF;
     this.gravelGain = gravG;
+    this.waterFilter = watF;
+    this.waterGain = watG;
+  }
+
+  private setupShock(ctx: AudioContext, dest: AudioNode) {
+    // High-voltage electric arc buzz + crackling corona sizzle while lightning clings to kart!
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = createSaturationCurve(4.6);
+    shaper.oversample = "none";
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = "sawtooth";
+    osc1.frequency.value = 108;
+    const osc1G = ctx.createGain();
+    osc1G.gain.value = 0.48;
+    osc1.connect(osc1G);
+    osc1G.connect(shaper);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = "sawtooth";
+    osc2.frequency.value = 223;
+    const osc2G = ctx.createGain();
+    osc2G.gain.value = 0.36;
+    osc2.connect(osc2G);
+    osc2G.connect(shaper);
+
+    // Shape arc buzz: clear sub-200Hz rumble, emphasize gritty 950-1600Hz plasma buzz, tame ultra-harsh hiss
+    const arcHP = ctx.createBiquadFilter();
+    arcHP.type = "highpass";
+    arcHP.frequency.value = 210;
+
+    const band = ctx.createBiquadFilter();
+    band.type = "peaking";
+    band.frequency.value = 1180;
+    band.Q.value = 1.4;
+    band.gain.value = 7.0;
+
+    const arcLP = ctx.createBiquadFilter();
+    arcLP.type = "lowpass";
+    arcLP.frequency.value = 4200;
+
+    const arcBusG = ctx.createGain();
+    arcBusG.gain.value = 0.52;
+
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = this.noiseBuf;
+    noiseSrc.loop = true;
+
+    const sizzleF = ctx.createBiquadFilter();
+    sizzleF.type = "bandpass";
+    sizzleF.frequency.value = 3600;
+    sizzleF.Q.value = 1.25;
+
+    const sizzleG = ctx.createGain();
+    sizzleG.gain.value = 0.65;
+
+    // Fast erratic electrical arc flutter LFO (syncs acoustic crackle with visual jumping arcs)
+    const lfo = ctx.createOscillator();
+    lfo.type = "triangle";
+    lfo.frequency.value = 19.5;
+    const lfoBandG = ctx.createGain();
+    lfoBandG.gain.value = 360;
+    const lfoSizFreqG = ctx.createGain();
+    lfoSizFreqG.gain.value = 950;
+    const lfoSizAmpG = ctx.createGain();
+    lfoSizAmpG.gain.value = 0.22;
+    const lfoArcAmpG = ctx.createGain();
+    lfoArcAmpG.gain.value = 0.14;
+    lfo.connect(lfoBandG);
+    lfoBandG.connect(band.frequency);
+    lfo.connect(lfoSizFreqG);
+    lfoSizFreqG.connect(sizzleF.frequency);
+    lfo.connect(lfoSizAmpG);
+    lfoSizAmpG.connect(sizzleG.gain);
+    lfo.connect(lfoArcAmpG);
+    lfoArcAmpG.connect(arcBusG.gain);
+
+    const shockGain = ctx.createGain();
+    shockGain.gain.value = 0;
+
+    shaper.connect(arcHP);
+    arcHP.connect(band);
+    band.connect(arcLP);
+    arcLP.connect(arcBusG);
+    arcBusG.connect(shockGain);
+
+    noiseSrc.connect(sizzleF);
+    sizzleF.connect(sizzleG);
+    sizzleG.connect(shockGain);
+
+    shockGain.connect(dest);
+    if (this.reverbSend) {
+      const revTap = ctx.createGain();
+      revTap.gain.value = 0.26;
+      shockGain.connect(revTap);
+      revTap.connect(this.reverbSend);
+    }
+
+    osc1.start();
+    osc2.start();
+    noiseSrc.start();
+    lfo.start();
+
+    this.shockOsc1 = osc1;
+    this.shockOsc2 = osc2;
+    this.shockBand = band;
+    this.shockNoiseSrc = noiseSrc;
+    this.shockSizzleFilter = sizzleF;
+    this.shockLfo = lfo;
+    this.shockGain = shockGain;
   }
 
   private setupBiomeAmbience(ctx: AudioContext, dest: AudioNode) {
@@ -470,6 +606,15 @@ export class BekicotAudioEngine {
       this.ambLfo.frequency.setTargetAtTime(0.19, t, 0.25);
       this.ambLfoGain.gain.setTargetAtTime(0.020, t, 0.25);
       this.ambLfoFreqGain.gain.setTargetAtTime(55, t, 0.25);
+    } else if (trackId === "ngarai") {
+      // Rushing canyon river & cascading waterfall ambience
+      this.ambFilter.type = "bandpass";
+      this.ambFilter.frequency.setTargetAtTime(640, t, 0.25);
+      this.ambFilter.Q.setTargetAtTime(0.65, t, 0.25);
+      this.ambGain.gain.setTargetAtTime(0.044, t, 0.25);
+      this.ambLfo.frequency.setTargetAtTime(0.18, t, 0.25);
+      this.ambLfoGain.gain.setTargetAtTime(0.014, t, 0.25);
+      this.ambLfoFreqGain.gain.setTargetAtTime(160, t, 0.25);
     } else {
       // Cold whistling alpine peak wind
       this.ambFilter.type = "bandpass";
@@ -490,7 +635,10 @@ export class BekicotAudioEngine {
       this.tireGain.gain.setTargetAtTime(0, t, 0.05);
       this.iceGain?.gain.setTargetAtTime(0, t, 0.05);
       this.gravelGain?.gain.setTargetAtTime(0, t, 0.05);
+      this.waterGain?.gain.setTargetAtTime(0, t, 0.05);
+      this.shockGain?.gain.setTargetAtTime(0, t, 0.04);
       this.windGain?.gain.setTargetAtTime(0, t, 0.08);
+      this.nextShockZapTime = 0;
       this.currentGear = 1;
     }
   }
@@ -502,7 +650,11 @@ export class BekicotAudioEngine {
     grounded: boolean,
     boosting: boolean,
     onIce = false,
-    offRoad = false
+    offRoad = false,
+    inWater = false,
+    inTunnel = false,
+    shockTime = 0,
+    nearbyShock = 0
   ) {
     if (!this.ctx || !this.engSub || !this.engSaw1 || !this.engSaw2 || !this.engFilter || !this.engGain) return;
     const t = this.ctx.currentTime;
@@ -538,7 +690,12 @@ export class BekicotAudioEngine {
     const targetRpm = Math.min(1.32, 0.14 + speedRpm * 0.72 + this.throttleSmooth * 0.16 + boostOverdrive + airFlare);
     this.rpmSmooth += (targetRpm - this.rpmSmooth) * 0.24;
 
-    const baseHz = 42 + this.rpmSmooth * 96;
+    const isShocked = shockTime > 0;
+    const shockFade = isShocked ? Math.min(1.0, shockTime / 0.75) : 0;
+    const shockStutter = isShocked && Math.sin(t * 47.0) * Math.sin(t * 19.3) > 0.52;
+    const shockPitchJitter = isShocked ? 1 + Math.sin(t * 53.0) * 0.032 * shockFade : 1;
+
+    const baseHz = (42 + this.rpmSmooth * 96) * shockPitchJitter;
     const inCut = t < this.shiftCutUntil;
 
     this.engSub.frequency.setTargetAtTime(baseHz, t, 0.028);
@@ -551,14 +708,16 @@ export class BekicotAudioEngine {
 
     this.engPeak?.frequency.setTargetAtTime(230 + this.rpmSmooth * 380, t, 0.045);
     // Open muffler aggressively whenever gas is pressed (normal driving sounds full-throated, coasting softens!)
-    const cutoff = inCut
+    const rawCutoff = inCut
       ? 260
       : 260 + this.rpmSmooth * 760 + this.throttleSmooth * 560 + (boosting ? 480 : 0);
+    const cutoff = shockStutter ? rawCutoff * 0.68 : rawCutoff;
     this.engFilter.frequency.setTargetAtTime(cutoff, t, 0.036);
 
-    const engLevel = inCut
+    const rawEngLevel = inCut
       ? 0.08
       : 0.068 + this.rpmSmooth * 0.088 + this.throttleSmooth * 0.072 + (boosting ? 0.024 : 0);
+    const engLevel = shockStutter ? rawEngLevel * 0.72 : rawEngLevel;
     this.engGain.gain.setTargetAtTime(engLevel, t, 0.036);
 
     // Exhaust overrun decel crackles/burbles when lifting off throttle at high speed!
@@ -596,10 +755,76 @@ export class BekicotAudioEngine {
     }
 
     if (this.gravelGain && this.gravelFilter) {
-      const gravelAmt = offRoad && grounded && spd > 0.14 ? Math.min(0.10, spd * 0.095) : 0;
+      const gravelAmt = offRoad && !inWater && grounded && spd > 0.14 ? Math.min(0.10, spd * 0.095) : 0;
       this.gravelGain.gain.setTargetAtTime(gravelAmt, t, 0.05);
       this.gravelFilter.frequency.setTargetAtTime(620 + spd * 540, t, 0.05);
     }
+
+    if (this.waterGain && this.waterFilter) {
+      const waterAmt = inWater && grounded && spd > 0.12 ? Math.min(0.14, 0.03 + spd * 0.10 + (drifting ? 0.03 : 0)) : 0;
+      this.waterGain.gain.setTargetAtTime(waterAmt, t, 0.045);
+      this.waterFilter.frequency.setTargetAtTime(950 + spd * 1150, t, 0.05);
+    }
+
+    // Continuous clinging high-voltage electric arc hum, corona sizzle & stochastic spark snaps while shocked!
+    if (this.shockGain && this.shockOsc1 && this.shockOsc2 && this.shockBand && this.shockSizzleFilter) {
+      const clampedNearby = Math.max(0, Math.min(1, nearbyShock));
+      const shockAmt = isShocked
+        ? 0.08 + 0.14 * shockFade
+        : clampedNearby > 0.05
+          ? clampedNearby * 0.072
+          : 0;
+      this.shockGain.gain.setTargetAtTime(shockAmt, t, shockAmt > 0 ? 0.035 : 0.055);
+
+      if (shockAmt > 0.005) {
+        this.shockOsc1.frequency.setTargetAtTime(106 + Math.sin(t * 29.0) * 9.0, t, 0.025);
+        this.shockOsc2.frequency.setTargetAtTime(218 + Math.cos(t * 37.0) * 16.0, t, 0.025);
+        this.shockBand.frequency.setTargetAtTime(1150 + Math.sin(t * 23.0) * 260 + spd * 220, t, 0.03);
+        this.shockSizzleFilter.frequency.setTargetAtTime(3450 + Math.cos(t * 31.0) * 650, t, 0.03);
+
+        if (this.ctx.state === "running") {
+          if (this.nextShockZapTime === 0) {
+            this.nextShockZapTime = t + (isShocked ? 0.12 : 0.22);
+          } else if (t >= this.nextShockZapTime) {
+            const zapInt = isShocked ? 0.62 + 0.38 * shockFade : clampedNearby * 0.45;
+            this.playShockCrackle(zapInt);
+            const interval = isShocked
+              ? 0.10 + Math.random() * 0.14 + (1 - shockFade) * 0.12
+              : 0.22 + Math.random() * 0.22;
+            this.nextShockZapTime = t + interval;
+          }
+        }
+      } else {
+        this.nextShockZapTime = 0;
+      }
+    }
+
+    // Dynamic tunnel cavern echo resonance!
+    if (this.reverbSend && this.reverbFb) {
+      this.reverbSend.gain.setTargetAtTime(inTunnel ? 0.34 : 0.14, t, 0.14);
+      this.reverbFb.gain.setTargetAtTime(inTunnel ? 0.46 : 0.22, t, 0.14);
+    }
+  }
+
+  public playWaterSplash() {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(1750, t);
+    bp.frequency.exponentialRampToValueAtTime(520, t + 0.36);
+    bp.Q.value = 0.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, t);
+    g.gain.linearRampToValueAtTime(0.20, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+    src.connect(bp);
+    bp.connect(g);
+    this.connectOutput(g, 0.35);
+    src.start(t);
+    src.stop(t + 0.40);
   }
 
   private playExhaustPop(isUpshift = false, delay = 0) {
@@ -1199,39 +1424,360 @@ export class BekicotAudioEngine {
     });
   }
 
-  public playSpinHit(src: "missile" | "oil" = "missile") {
+  public playTntThrow(isDrop = false) {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Physical wooden crate release / toss thump
+    const th = this.ctx.createOscillator();
+    th.type = "triangle";
+    th.frequency.setValueAtTime(isDrop ? 160 : 210, t);
+    th.frequency.exponentialRampToValueAtTime(isDrop ? 68 : 95, t + 0.09);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.18, t);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    th.connect(tg);
+    this.connectOutput(tg, 0.25);
+    th.start(t);
+    th.stop(t + 0.12);
+
+    // 2. Whoosh on forward lob OR burning fuse sizzle crackle
+    const hiss = this.ctx.createBufferSource();
+    hiss.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(isDrop ? 4200 : 1200, t);
+    bp.frequency.exponentialRampToValueAtTime(isDrop ? 2800 : 4400, t + 0.26);
+    bp.Q.value = isDrop ? 3.5 : 1.8;
+    const hg = this.ctx.createGain();
+    hg.gain.setValueAtTime(0.01, t);
+    hg.gain.linearRampToValueAtTime(isDrop ? 0.10 : 0.16, t + 0.03);
+    hg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    hiss.connect(bp);
+    bp.connect(hg);
+    this.connectOutput(hg, 0.30);
+    hiss.start(t);
+    hiss.stop(t + 0.30);
+  }
+
+  public playTntTick(urgent = false) {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(urgent ? 1480 : 960, t);
+    osc.frequency.exponentialRampToValueAtTime(urgent ? 1120 : 740, t + 0.045);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(urgent ? 0.09 : 0.055, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+    osc.connect(g);
+    this.connectOutput(g, 0.2);
+    osc.start(t);
+    osc.stop(t + 0.06);
+  }
+
+  public playExplosion(intensity = 1.0) {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || !this.brownBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+    const s = Math.min(1.35, Math.max(0.25, intensity));
+
+    // 1. Concussive sub-bass pressure wave
+    const sub = this.ctx.createOscillator();
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(128, t);
+    sub.frequency.exponentialRampToValueAtTime(24, t + 0.48);
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.40 * s, t);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.54);
+    sub.connect(sg);
+    this.connectOutput(sg, 0.48);
+    sub.start(t);
+    sub.stop(t + 0.56);
+
+    // 2. Massive rolling fireball blast roar (brown noise low-pass sweep)
+    const roar = this.ctx.createBufferSource();
+    roar.buffer = this.brownBuf;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(1950, t);
+    lp.frequency.exponentialRampToValueAtTime(130, t + 0.68);
+    const rg = this.ctx.createGain();
+    rg.gain.setValueAtTime(0.42 * s, t);
+    rg.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
+    roar.connect(lp);
+    lp.connect(rg);
+    this.connectOutput(rg, 0.52);
+    roar.start(t);
+    roar.stop(t + 0.75);
+
+    // 3. Sharp high-frequency detonation crack + fiery debris scatter
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(2600, t);
+    bp.frequency.exponentialRampToValueAtTime(620, t + 0.28);
+    bp.Q.value = 1.2;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.28 * s, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
+    crack.connect(bp);
+    bp.connect(cg);
+    this.connectOutput(cg, 0.45);
+    crack.start(t);
+    crack.stop(t + 0.32);
+  }
+
+  public playStormCast() {
+    if (!this.ctx || !this.masterGain || !this.brownBuf || !this.noiseBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Rising atmospheric electromagnetic charge swell
+    const ch = this.ctx.createOscillator();
+    ch.type = "sawtooth";
+    ch.frequency.setValueAtTime(160, t);
+    ch.frequency.exponentialRampToValueAtTime(840, t + 0.52);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = "bandpass";
+    lp.frequency.setValueAtTime(600, t);
+    lp.frequency.exponentialRampToValueAtTime(2400, t + 0.52);
+    lp.Q.value = 2.2;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.001, t);
+    cg.gain.linearRampToValueAtTime(0.14, t + 0.40);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.58);
+    ch.connect(lp);
+    lp.connect(cg);
+    this.connectOutput(cg, 0.50);
+    ch.start(t);
+    ch.stop(t + 0.60);
+
+    // 2. Deep rolling stormcloud thunder rumble
+    const th = this.ctx.createBufferSource();
+    th.buffer = this.brownBuf;
+    const tlp = this.ctx.createBiquadFilter();
+    tlp.type = "lowpass";
+    tlp.frequency.setValueAtTime(420, t + 0.12);
+    tlp.frequency.exponentialRampToValueAtTime(95, t + 1.15);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.001, t + 0.12);
+    tg.gain.linearRampToValueAtTime(0.28, t + 0.36);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 1.20);
+    th.connect(tlp);
+    tlp.connect(tg);
+    this.connectOutput(tg, 0.55);
+    th.start(t + 0.12);
+    th.stop(t + 1.24);
+  }
+
+  public playLightningStrike(isVictim = false) {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || !this.brownBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+    const vol = isVictim ? 1.0 : 0.72;
+
+    // 1. Sharp high-voltage whip-crack snap
+    const snap = this.ctx.createBufferSource();
+    snap.buffer = this.noiseBuf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.setValueAtTime(2400, t);
+    hp.frequency.exponentialRampToValueAtTime(700, t + 0.22);
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.34 * vol, t);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    snap.connect(hp);
+    hp.connect(sg);
+    this.connectOutput(sg, 0.50);
+    snap.start(t);
+    snap.stop(t + 0.26);
+
+    // 2. Electric 120Hz arc zapping buzz
+    const buzz = this.ctx.createOscillator();
+    buzz.type = "sawtooth";
+    buzz.frequency.setValueAtTime(140, t);
+    buzz.frequency.exponentialRampToValueAtTime(62, t + 0.34);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 1150;
+    bp.Q.value = 2.8;
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.20 * vol, t);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+    buzz.connect(bp);
+    bp.connect(bg);
+    this.connectOutput(bg, 0.40);
+    buzz.start(t);
+    buzz.stop(t + 0.38);
+
+    // 3. Thunderclap boom tail
+    const boom = this.ctx.createBufferSource();
+    boom.buffer = this.brownBuf;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(920, t + 0.02);
+    lp.frequency.exponentialRampToValueAtTime(110, t + 0.85);
+    const bmg = this.ctx.createGain();
+    bmg.gain.setValueAtTime(0.36 * vol, t + 0.02);
+    bmg.gain.exponentialRampToValueAtTime(0.001, t + 0.90);
+    boom.connect(lp);
+    lp.connect(bmg);
+    this.connectOutput(bmg, 0.55);
+    boom.start(t + 0.02);
+    boom.stop(t + 0.94);
+  }
+
+  public playShockCrackle(intensity = 1.0) {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+    const s = Math.min(1.2, Math.max(0.15, intensity));
+    const dur = 0.045 + Math.random() * 0.035;
+
+    // 1. Crisp high-voltage electric spark snap
+    const snap = this.ctx.createBufferSource();
+    snap.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(3800 + Math.random() * 2200, t);
+    bp.frequency.exponentialRampToValueAtTime(1250 + Math.random() * 550, t + dur);
+    bp.Q.value = 2.8;
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.20 * s, t + 0.004);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    snap.connect(bp);
+    bp.connect(sg);
+    this.connectOutput(sg, 0.28);
+    snap.start(t);
+    snap.stop(t + dur + 0.012);
+
+    // 2. Short jumping plasma-arc chirp across metal rollcage
+    const arc = this.ctx.createOscillator();
+    arc.type = "sawtooth";
+    arc.frequency.setValueAtTime(850 + Math.random() * 750, t);
+    arc.frequency.exponentialRampToValueAtTime(170 + Math.random() * 90, t + dur * 0.9);
+    const abp = this.ctx.createBiquadFilter();
+    abp.type = "bandpass";
+    abp.frequency.value = 1550;
+    abp.Q.value = 1.9;
+    const ag = this.ctx.createGain();
+    ag.gain.setValueAtTime(0.135 * s, t);
+    ag.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    arc.connect(abp);
+    abp.connect(ag);
+    this.connectOutput(ag, 0.26);
+    arc.start(t);
+    arc.stop(t + dur + 0.012);
+  }
+
+  public playHazardHit(kind: "crab" | "spore" | "magma" | "snowball" | "boulder") {
+    if (!this.ctx || !this.masterGain || !this.noiseBuf || !this.brownBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+    if (kind === "magma") {
+      this.playExplosion(0.85);
+      // Molten lava hiss
+      const s = this.ctx.createBufferSource();
+      s.buffer = this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(3400, t);
+      bp.frequency.exponentialRampToValueAtTime(1400, t + 0.35);
+      bp.Q.value = 2.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+      s.connect(bp); bp.connect(g); this.connectOutput(g, 0.35);
+      s.start(t); s.stop(t + 0.40);
+    } else if (kind === "snowball") {
+      // Heavy muffled powder-snow whump + snowy scatter
+      const th = this.ctx.createOscillator();
+      th.type = "sine";
+      th.frequency.setValueAtTime(105, t);
+      th.frequency.exponentialRampToValueAtTime(36, t + 0.18);
+      const tg = this.ctx.createGain();
+      tg.gain.setValueAtTime(0.28, t);
+      tg.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      th.connect(tg); this.connectOutput(tg, 0.3);
+      th.start(t); th.stop(t + 0.24);
+
+      const poof = this.ctx.createBufferSource();
+      poof.buffer = this.pinkBuf || this.noiseBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = "bandpass";
+      lp.frequency.setValueAtTime(1250, t);
+      lp.frequency.exponentialRampToValueAtTime(420, t + 0.32);
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.24, t);
+      pg.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      poof.connect(lp); lp.connect(pg); this.connectOutput(pg, 0.35);
+      poof.start(t); poof.stop(t + 0.37);
+    } else if (kind === "spore") {
+      // Wet organic puff + airy toxic mist hiss
+      const puff = this.ctx.createBufferSource();
+      puff.buffer = this.pinkBuf || this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(920, t);
+      bp.frequency.exponentialRampToValueAtTime(2600, t + 0.25);
+      bp.Q.value = 1.6;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      puff.connect(bp); bp.connect(g); this.connectOutput(g, 0.35);
+      puff.start(t); puff.stop(t + 0.36);
+    } else if (kind === "crab") {
+      // Chitinous shell clack + pincer snap!
+      this.playWallHit(0.95, true);
+      [880, 1340].forEach((hz, i) => {
+        const o = this.ctx!.createOscillator();
+        o.type = "triangle";
+        o.frequency.setValueAtTime(hz, t + i * 0.045);
+        o.frequency.exponentialRampToValueAtTime(hz * 0.45, t + i * 0.045 + 0.04);
+        const og = this.ctx!.createGain();
+        og.gain.setValueAtTime(0.14, t + i * 0.045);
+        og.gain.exponentialRampToValueAtTime(0.001, t + i * 0.045 + 0.05);
+        o.connect(og); this.connectOutput(og, 0.25);
+        o.start(t + i * 0.045); o.stop(t + i * 0.045 + 0.055);
+      });
+    } else {
+      // Rolling canyon boulder heavy granite crunch
+      this.playWallHit(1.3, true);
+    }
+  }
+
+  public playSpinHit(src: "missile" | "oil" | "tnt" | "storm" = "missile") {
     if (!this.ctx || !this.masterGain || !this.noiseBuf || !this.brownBuf || this.muted) return;
     const t = this.ctx.currentTime;
 
+    if (src === "tnt") {
+      this.playExplosion(1.2);
+      this.playWallHit(1.15, true);
+      return;
+    }
+    if (src === "storm") {
+      // Complementary chassis electrocution jolt (initial sky thunderbolt already played by playLightningStrike!)
+      const jolt = this.ctx.createOscillator();
+      jolt.type = "sawtooth";
+      jolt.frequency.setValueAtTime(320, t);
+      jolt.frequency.exponentialRampToValueAtTime(98, t + 0.26);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(1800, t);
+      bp.frequency.exponentialRampToValueAtTime(680, t + 0.26);
+      bp.Q.value = 2.4;
+      const jg = this.ctx.createGain();
+      jg.gain.setValueAtTime(0.18, t);
+      jg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      jolt.connect(bp);
+      bp.connect(jg);
+      this.connectOutput(jg, 0.35);
+      jolt.start(t);
+      jolt.stop(t + 0.30);
+      this.playShockCrackle(1.1);
+      return;
+    }
+
     if (src === "missile") {
-      // Deep fiery sub-bass detonation + crackling debris + metallic crunch!
-      const boom = this.ctx.createOscillator();
-      boom.type = "sine";
-      boom.frequency.setValueAtTime(115, t);
-      boom.frequency.exponentialRampToValueAtTime(28, t + 0.42);
-      const bg = this.ctx.createGain();
-      bg.gain.setValueAtTime(0.36, t);
-      bg.gain.exponentialRampToValueAtTime(0.001, t + 0.46);
-      boom.connect(bg);
-      this.connectOutput(bg, 0.45);
-      boom.start(t);
-      boom.stop(t + 0.48);
-
-      const blast = this.ctx.createBufferSource();
-      blast.buffer = this.brownBuf;
-      const lp = this.ctx.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.setValueAtTime(1400, t);
-      lp.frequency.exponentialRampToValueAtTime(160, t + 0.52);
-      const blg = this.ctx.createGain();
-      blg.gain.setValueAtTime(0.38, t);
-      blg.gain.exponentialRampToValueAtTime(0.001, t + 0.56);
-      blast.connect(lp);
-      lp.connect(blg);
-      this.connectOutput(blg, 0.50);
-      blast.start(t);
-      blast.stop(t + 0.58);
-
+      this.playExplosion(1.0);
       this.playWallHit(1.25, true);
     } else {
       // Wet oil hydroplane splash + out-of-control tire screech spinout!
@@ -1469,6 +2015,10 @@ export class BekicotAudioEngine {
       this.windSrc?.stop();
       this.tireSrc?.stop();
       this.tireLfo?.stop();
+      this.shockOsc1?.stop();
+      this.shockOsc2?.stop();
+      this.shockNoiseSrc?.stop();
+      this.shockLfo?.stop();
       this.ambSrc?.stop();
       this.ambLfo?.stop();
       this.ctx?.close();
@@ -1486,6 +2036,14 @@ export class BekicotAudioEngine {
     this.windSrc = null;
     this.tireSrc = null;
     this.tireLfo = null;
+    this.shockOsc1 = null;
+    this.shockOsc2 = null;
+    this.shockBand = null;
+    this.shockNoiseSrc = null;
+    this.shockSizzleFilter = null;
+    this.shockLfo = null;
+    this.shockGain = null;
+    this.nextShockZapTime = 0;
     this.ambSrc = null;
     this.ambLfo = null;
   }

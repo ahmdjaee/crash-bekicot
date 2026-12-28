@@ -1,11 +1,20 @@
-// Production-ready configuration, 4-track roster, 4 Blender kart definitions, Cup Championship & persistent save store
+// Production-ready configuration, 5-track roster, 4 Blender kart definitions, Cup Championship & persistent save store
 
-export type TrackId = "pantai" | "hutan" | "kawah" | "salju";
+export type TrackId = "pantai" | "hutan" | "kawah" | "salju" | "ngarai";
 export type DifficultyId = "easy" | "normal" | "hard";
 export type CharacterId = "turbo" | "besi" | "hantu" | "gesit";
 export type GameModeId = "arcade" | "cup";
 export type QualityId = "high" | "medium" | "low";
-export type ItemType = "boost" | "missile" | "oil" | "shield";
+export type ItemType = "boost" | "boost3" | "missile" | "tnt" | "oil" | "shield" | "storm";
+
+export const ALL_ITEMS: ItemType[] = ["boost", "boost3", "missile", "tnt", "oil", "shield", "storm"];
+
+export interface TrackSpanDef {
+  tStart: number;
+  tEnd: number;
+  style: string;
+  waterY?: number;
+}
 
 export interface TrackDef {
   id: TrackId;
@@ -19,6 +28,9 @@ export interface TrackDef {
   pads: number[]; // normalized t in [0..1]
   ice: number[]; // normalized t in [0..1] slippery ice zones
   boxes: number[]; // normalized t in [0..1]
+  bridges?: TrackSpanDef[];
+  tunnels?: TrackSpanDef[];
+  waters?: TrackSpanDef[];
   dustColor: number;
   skyZenith: number;
   skyMid: number;
@@ -32,7 +44,7 @@ export interface TrackDef {
   fogColor: number;
   fogDensity: number;
   reliefAmp: number;
-  surfaceType: "asphalt" | "dirt" | "volcanic" | "snow";
+  surfaceType: "asphalt" | "dirt" | "volcanic" | "snow" | "canyon";
 }
 
 export const TRACK_LIST: TrackDef[] = [
@@ -160,6 +172,71 @@ export const TRACK_LIST: TrackDef[] = [
     fogDensity: 0.00095,
     reliefAmp: 1.55,
     surfaceType: "snow",
+  },
+  {
+    id: "ngarai",
+    name: "Ngarai Tirta",
+    icon: "🌉",
+    subtitle: "Trek Panjang · 2 Terowongan · 2 Jembatan · Arung Air",
+    width: 21,
+    samples: 420,
+    pts: [
+      [-20, -192, 8.0],
+      [60, -192, 8.4],
+      [138, -176, 10.2],
+      [194, -124, 11.8],
+      [216, -48, 11.2],
+      [176, 16, 13.0],
+      [222, 80, 14.8],
+      [190, 150, 13.2],
+      [122, 188, 11.4],
+      [46, 196, 12.2],
+      [-28, 174, 10.4],
+      [-70, 118, 4.8],
+      [-36, 58, 0.64],
+      [-68, -4, 0.62],
+      [-132, 18, 0.64],
+      [-188, 66, 3.6],
+      [-226, 8, -9.8],
+      [-218, -66, -9.2],
+      [-184, -124, 3.8],
+      [-196, -176, 12.8],
+      [-136, -202, 14.6],
+      [-80, -196, 11.2],
+    ],
+    ramps: [
+      [142, 2.3, 8],
+      [288, 1.8, 7],
+      [364, 2.1, 7],
+    ],
+    pads: [0.152, 0.450, 0.630, 0.774, 0.968],
+    ice: [],
+    boxes: [0.04, 0.12, 0.23, 0.31, 0.42, 0.52, 0.61, 0.70, 0.78, 0.86, 0.92, 0.97],
+    bridges: [
+      { tStart: 0.105, tEnd: 0.200, style: "suspension", waterY: 0.76 },
+      { tStart: 0.885, tEnd: 0.960, style: "stone", waterY: 0.76 },
+    ],
+    tunnels: [
+      { tStart: 0.395, tEnd: 0.505, style: "cavern" },
+      { tStart: 0.724, tEnd: 0.843, style: "aqua", waterY: 0.74 },
+    ],
+    waters: [
+      { tStart: 0.580, tEnd: 0.676, style: "shallow", waterY: 0.74 },
+    ],
+    dustColor: 0xd4a97a,
+    skyZenith: 0x134e8e,
+    skyMid: 0x3b9bd4,
+    skyHorizon: 0xfae2c3,
+    sunGlow: 0xffd79a,
+    sunColor: 0xffe9c2,
+    sunIntensity: 2.45,
+    sunDir: [110, 86, 45],
+    hemiSky: 0xcbe8ff,
+    hemiGround: 0x7a5738,
+    fogColor: 0xb4d7e6,
+    fogDensity: 0.00055,
+    reliefAmp: 3.2,
+    surfaceType: "canyon",
   },
 ];
 
@@ -355,11 +432,14 @@ export const DEFAULT_PHYSICS_TUNING: PhysicsTuning = {
   effects: 1.0,
 };
 
-export const ITEM_META: Record<ItemType, { icon: string; name: string; color: string }> = {
+export const ITEM_META: Record<ItemType, { icon: string; name: string; color: string; hint?: string }> = {
   boost: { icon: "⚡", name: "Boost Turbo", color: "#38bdf8" },
+  boost3: { icon: "🔥", name: "Turbo ×3", color: "#f97316" },
   missile: { icon: "🚀", name: "Misil Pencari", color: "#ef4444" },
+  tnt: { icon: "🧨", name: "Bom TNT", color: "#dc2626", hint: "E Lempar · S+E Taruh" },
   oil: { icon: "🛢️", name: "Genangan Minyak", color: "#a855f7" },
   shield: { icon: "🛡️", name: "Perisai Energi", color: "#22d3ee" },
+  storm: { icon: "⛈️", name: "Badai Petir", color: "#eab308" },
 };
 
 export interface SaveData {
@@ -404,7 +484,7 @@ export const BekicotSave = {
       const p = JSON.parse(raw);
       return {
         charId: (["turbo", "besi", "hantu", "gesit"].includes(p.charId) ? p.charId : def.charId) as CharacterId,
-        trackId: (["pantai", "hutan", "kawah", "salju"].includes(p.trackId) ? p.trackId : def.trackId) as TrackId,
+        trackId: (TRACK_LIST.some((t) => t.id === p.trackId) ? p.trackId : def.trackId) as TrackId,
         mode: (p.mode === "cup" ? "cup" : "arcade") as GameModeId,
         diff: (["easy", "normal", "hard"].includes(p.diff) ? p.diff : def.diff) as DifficultyId,
         quality: (["high", "medium", "low"].includes(p.quality) ? p.quality : def.quality) as QualityId,

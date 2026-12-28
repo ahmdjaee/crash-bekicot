@@ -86,7 +86,7 @@ const prodHtml = `<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#081224">
   <title>Crash Bekicot – 3D Kart Racing (Rogue Engine Edition)</title>
-  <meta name="description" content="Balap kart 3D semi-realistis buatan Indonesia dengan 4 lintasan bioma, 4 kart bekicot 3D Blender, drift 3-tier, Air Trick 360°, item tempur, dan Kejuaraan Pulau Bekicot.">
+  <meta name="description" content="Balap kart 3D semi-realistis buatan Indonesia dengan 5 lintasan bioma (termasuk Ngarai Tirta dengan jembatan, terowongan, dan sungai), 4 kart bekicot 3D Blender, drift 3-tier, Air Trick 360°, item tempur, dan Kejuaraan Pulau Bekicot.">
   <style>
     html, body, #rogue-app {
       margin: 0;

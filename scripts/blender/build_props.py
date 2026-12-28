@@ -805,16 +805,307 @@ def build_trophy():
     export_glb("prop_trophy")
 
 
+# ============================================================
+# 12. Ngarai Tirta Suspension Bridge Portal Tower (Track 5!)
+# ============================================================
+def build_bridge_tower():
+    clear_scene()
+    root = make_empty("BridgeSuspensionTower")
+    stone_mat = make_mat("BridgeStoneMat", (0.48, 0.45, 0.41), roughness=0.90)
+    wood_mat = make_mat("BridgeTimberMat", (0.44, 0.27, 0.14), roughness=0.84)
+    dark_wood = make_mat("BridgeDarkWoodMat", (0.26, 0.16, 0.09), roughness=0.88)
+    steel_mat = make_mat("BridgeSteelMat", (0.22, 0.26, 0.31), metallic=0.82, roughness=0.30)
+    gold_mat = make_mat("BridgeGoldMat", (0.92, 0.70, 0.18), metallic=0.72, roughness=0.28)
+    lantern_mat = make_mat("BridgeLanternMat", (1.0, 0.86, 0.36), roughness=0.2, emission=(1.0, 0.72, 0.18), emission_strength=2.8)
+
+    SPAN_X = 11.7  # Cleans 21m road (HALF=10.5) + guardrails!
+    for side in (-1, 1):
+        px = side * SPAN_X
+        # Deep stone masonry bridge pier plunging into the river canyon below (z = -13..+2.8)
+        bm_pier = bmesh.new()
+        bmesh.ops.create_cube(bm_pier, size=1.0)
+        bmesh.ops.scale(bm_pier, vec=(2.6, 3.6, 15.8), verts=bm_pier.verts)
+        link_mesh("CoastalRock_Pier", bm_pier, stone_mat, parent=root, loc=(px, 0, -5.1), bevel=0.14)
+
+        # Stone cap cornice at road deck level
+        bm_cap = bmesh.new()
+        bmesh.ops.create_cube(bm_cap, size=1.0)
+        bmesh.ops.scale(bm_cap, vec=(3.0, 4.0, 0.65), verts=bm_cap.verts)
+        link_mesh("CoastalRock_Cap", bm_cap, stone_mat, parent=root, loc=(px, 0, 2.8), bevel=0.08)
+
+        # Twin heavy angled timber A-frame tower legs rising to z = 15.6
+        for dy in (-1.15, 1.15):
+            make_tube("ShipWood", [(px, dy, 2.6), (px, dy * 0.42, 15.6)], lambda u: 0.46 * (1 - 0.22 * u), wood_mat, parent=root, radial_segs=8)
+        # X-bracing timber struts between the A-frame legs
+        for z0, z1 in ((4.0, 8.2), (8.2, 12.6)):
+            make_tube("ShipWood", [(px, -0.95, z0), (px, 0.80, z1)], 0.18, dark_wood, parent=root, radial_segs=6)
+            make_tube("ShipWood", [(px, 0.95, z0), (px, -0.80, z1)], 0.18, dark_wood, parent=root, radial_segs=6)
+
+        # Steel suspension cable saddle atop each tower (z = 15.5)
+        bm_sad = bmesh.new()
+        bmesh.ops.create_cube(bm_sad, size=1.0)
+        bmesh.ops.scale(bm_sad, vec=(1.25, 1.6, 0.85), verts=bm_sad.verts)
+        link_mesh("CableSaddle", bm_sad, steel_mat, parent=root, loc=(px, 0, 15.6), bevel=0.08)
+
+        # Carved golden spire finial cap
+        bm_fin = bmesh.new()
+        bmesh.ops.create_cone(bm_fin, cap_ends=True, segments=8, radius1=0.45, radius2=0.06, depth=1.6)
+        link_mesh("TowerFinial", bm_fin, gold_mat, parent=root, loc=(px, 0, 16.8))
+
+    # Overhead cross-portal timber truss spanning at z = 11.8..13.2 (>11m clearance!)
+    for z_b in (11.6, 13.0):
+        bm_cb = bmesh.new()
+        bmesh.ops.create_cube(bm_cb, size=1.0)
+        bmesh.ops.scale(bm_cb, vec=(SPAN_X * 2 + 1.4, 0.9, 0.42), verts=bm_cb.verts)
+        link_mesh("ShipWood", bm_cb, wood_mat, parent=root, loc=(0, 0, z_b), bevel=0.04)
+    for k in range(-8, 9):
+        make_tube("ShipWood", [(k * 1.35, 0, 11.6), (k * 1.35 + 0.68, 0, 13.0)], 0.11, dark_wood, parent=root, radial_segs=6)
+
+    # Center carved emblem crest
+    bm_em = bmesh.new()
+    bmesh.ops.create_cone(bm_em, cap_ends=True, segments=6, radius1=1.35, radius2=1.35, depth=0.36)
+    bmesh.ops.rotate(bm_em, cent=(0, 0, 0), matrix=Matrix.Rotation(math.pi / 2, 3, "X"), verts=bm_em.verts)
+    link_mesh("BridgeCrest", bm_em, gold_mat, parent=root, loc=(0, 0, 12.3), bevel=0.04)
+
+    # Twin warm brass hanging lanterns under the cross-portal
+    for side in (-1, 1):
+        lx = side * 7.8
+        make_tube("LanternChain", [(lx, 0, 11.4), (lx, 0, 10.25)], 0.05, steel_mat, parent=root, radial_segs=6)
+        bm_c = bmesh.new()
+        bmesh.ops.create_cone(bm_c, cap_ends=True, segments=8, radius1=0.62, radius2=0.14, depth=0.42)
+        link_mesh("LanternCap", bm_c, steel_mat, parent=root, loc=(lx, 0, 10.15))
+        bm_g = bmesh.new()
+        bmesh.ops.create_cone(bm_g, cap_ends=True, segments=8, radius1=0.42, radius2=0.50, depth=0.72)
+        link_mesh("ShipLanternGlow", bm_g, lantern_mat, parent=root, loc=(lx, 0, 9.65))
+
+    export_glb("prop_bridge_tower")
+
+
+# ============================================================
+# 13. Ngarai Tirta Carved Canyon Rock Tunnel Portal (Track 5!)
+# ============================================================
+def build_tunnel_portal():
+    clear_scene()
+    root = make_empty("CanyonTunnelPortal")
+    rock_mat = make_mat("TunnelStoneMat", (0.42, 0.36, 0.30), roughness=0.92)
+    block_mat = make_mat("ArchVoussoirMat", (0.54, 0.47, 0.38), roughness=0.86)
+    moss_mat = make_mat("PortalMossMat", (0.24, 0.44, 0.20), roughness=0.88)
+    iron_mat = make_mat("TorchIronMat", (0.14, 0.16, 0.19), metallic=0.78, roughness=0.35)
+    glow_mat = make_mat("TorchFlameMat", (1.0, 0.78, 0.25), roughness=0.2, emission=(1.0, 0.62, 0.12), emission_strength=3.2)
+
+    # Semicircular masonry voussoir arch matching inner vault (rx=11.65, rz=11.0)
+    RX, RZ = 12.6, 11.8
+    N_BLOCKS = 15
+    for k in range(N_BLOCKS):
+        u = (k + 0.5) / N_BLOCKS
+        ang = math.pi * (1.0 - u)
+        bx = math.cos(ang) * RX
+        bz = math.sin(ang) * RZ
+        is_key = (k == N_BLOCKS // 2)
+        bm_b = bmesh.new()
+        bmesh.ops.create_cube(bm_b, size=1.0)
+        sx = 2.6 if is_key else 2.2
+        sz = 3.2 if is_key else 2.35
+        bmesh.ops.scale(bm_b, vec=(sx, 3.8 if is_key else 3.2, sz), verts=bm_b.verts)
+        link_mesh("CoastalRock_ArchBlock", bm_b, block_mat, parent=root, loc=(bx, 0, bz), rot=(0, -(ang - math.pi / 2), 0), bevel=0.14)
+
+    # Heavy sculpted cliff-face buttress flanks blending portal into mountain wall
+    rng = random.Random(77)
+    for side in (-1, 1):
+        for ox, oz, rx_s, ry_s, rz_s in [
+            (14.5, 3.6, 3.4, 3.8, 4.8),
+            (17.8, 2.8, 3.8, 3.5, 4.0),
+            (13.8, 8.8, 3.2, 3.6, 3.8),
+            (16.2, 7.6, 3.6, 3.2, 4.2),
+        ]:
+            bm_r = bmesh.new()
+            bmesh.ops.create_icosphere(bm_r, subdivisions=2, radius=1.0)
+            for v in bm_r.verts:
+                d = 1.0 + 0.18 * math.sin(v.co.x * 3.2 + oz) * math.cos(v.co.z * 2.5) + (rng.random() - 0.5) * 0.14
+                v.co *= d
+            bmesh.ops.scale(bm_r, vec=(rx_s, ry_s, rz_s), verts=bm_r.verts)
+            link_mesh("CoastalRock_Cliff", bm_r, rock_mat, parent=root, loc=(side * ox, 0, oz))
+
+        # Twin wrought-iron brazier torches flanking portal opening (both faces!)
+        for fy in (-1.75, 1.75):
+            tx = side * 11.4
+            tz = 4.6
+            make_tube("TorchBracket", [(side * 12.2, fy * 0.7, tz - 0.6), (tx, fy, tz)], 0.10, iron_mat, parent=root, radial_segs=6)
+            bm_bowl = bmesh.new()
+            bmesh.ops.create_cone(bm_bowl, cap_ends=True, segments=8, radius1=0.22, radius2=0.58, depth=0.65)
+            link_mesh("TorchBowl", bm_bowl, iron_mat, parent=root, loc=(tx, fy, tz + 0.15))
+            bm_fl = bmesh.new()
+            bmesh.ops.create_uvsphere(bm_fl, u_segments=10, v_segments=8, radius=0.45)
+            bmesh.ops.scale(bm_fl, vec=(1.0, 1.0, 1.45), verts=bm_fl.verts)
+            link_mesh("ShipLanternGlow", bm_fl, glow_mat, parent=root, loc=(tx, fy, tz + 0.80))
+
+    # Natural rugged cliff-stone brow & low clinging moss tufts above arch crown
+    for ox, oy, oz, sx, sy, sz in [
+        (-5.2, 0.2, 13.0, 2.8, 2.2, 1.3),
+        (0.0, 0.3, 13.7, 3.2, 2.3, 1.4),
+        (5.2, 0.2, 13.0, 2.8, 2.2, 1.3),
+    ]:
+        bm_cr = bmesh.new()
+        bmesh.ops.create_icosphere(bm_cr, subdivisions=2, radius=1.0)
+        for v in bm_cr.verts:
+            v.co *= 1.0 + 0.20 * math.sin(v.co.x * 4.1 + ox) * math.cos(v.co.y * 3.7)
+        bmesh.ops.scale(bm_cr, vec=(sx, sy, sz), verts=bm_cr.verts)
+        link_mesh("CoastalRock_Crown", bm_cr, rock_mat, parent=root, loc=(ox, oy, oz))
+
+    for ox, oy, oz, sx, sy, sz in [
+        (-7.8, -0.9, 11.4, 1.3, 0.85, 0.55),
+        (-2.6, -1.0, 13.3, 1.5, 0.9, 0.50),
+        (2.9, -1.0, 13.2, 1.4, 0.85, 0.50),
+        (7.9, -0.9, 11.3, 1.3, 0.85, 0.55),
+    ]:
+        bm_m = bmesh.new()
+        bmesh.ops.create_icosphere(bm_m, subdivisions=2, radius=1.0)
+        for v in bm_m.verts:
+            v.co *= 1.0 + 0.22 * math.sin(v.co.x * 5.0 + ox)
+        bmesh.ops.scale(bm_m, vec=(sx, sy, sz), verts=bm_m.verts)
+        link_mesh("PortalMoss", bm_m, moss_mat, parent=root, loc=(ox, oy, oz))
+
+    export_glb("prop_tunnel_portal")
+
+
+# ============================================================
+# 14. Ngarai Tirta Underwater Aqua Glass Tunnel Portal (Track 5!)
+# ============================================================
+def build_aqua_portal():
+    clear_scene()
+    root = make_empty("AquaTunnelPortal")
+    steel_mat = make_mat("BulkheadSteelMat", (0.20, 0.27, 0.34), metallic=0.84, roughness=0.28)
+    trim_mat = make_mat("BulkheadBrassMat", (0.80, 0.64, 0.24), metallic=0.86, roughness=0.24)
+    conc_mat = make_mat("BulkheadConcreteMat", (0.50, 0.56, 0.60), roughness=0.80)
+    neon_mat = make_mat("AquaNeonMat", (0.14, 0.88, 1.0), roughness=0.15, emission=(0.12, 0.86, 1.0), emission_strength=3.4)
+    beacon_mat = make_mat("AquaBeaconMat", (1.0, 0.82, 0.22), roughness=0.2, emission=(1.0, 0.72, 0.16), emission_strength=3.0)
+
+    # Heavy curved steel pressure bulkhead arch matching inner aqua glass tube (rx=11.7, rz=10.7)
+    RX, RZ = 12.1, 11.1
+    arch_pts = []
+    neon_pts = []
+    for k in range(21):
+        ang = math.pi * (1.0 - k / 20)
+        arch_pts.append((math.cos(ang) * RX, 0, math.sin(ang) * RZ))
+        neon_pts.append((math.cos(ang) * (RX - 0.82), -1.35, math.sin(ang) * (RZ - 0.82)))
+    make_tube("BulkheadArch", arch_pts, 1.18, steel_mat, parent=root, radial_segs=10)
+    make_tube("AquaNeonStripF", neon_pts, 0.20, neon_mat, parent=root, radial_segs=8)
+    neon_pts_b = [(p[0], 1.35, p[2]) for p in neon_pts]
+    make_tube("AquaNeonStripB", neon_pts_b, 0.20, neon_mat, parent=root, radial_segs=8)
+
+    # Massive reinforced concrete abutment pylons + brass portholes + beacon lamps
+    for side in (-1, 1):
+        px = side * 13.4
+        bm_p = bmesh.new()
+        bmesh.ops.create_cube(bm_p, size=1.0)
+        bmesh.ops.scale(bm_p, vec=(3.2, 4.2, 9.6), verts=bm_p.verts)
+        link_mesh("BulkheadPylon", bm_p, conc_mat, parent=root, loc=(px, 0, 4.4), bevel=0.16)
+
+        # Glowing brass porthole ring on pylon face
+        for fy in (-2.15, 2.15):
+            bm_r = bmesh.new()
+            bmesh.ops.create_cone(bm_r, cap_ends=True, segments=16, radius1=0.95, radius2=0.95, depth=0.26)
+            bmesh.ops.rotate(bm_r, cent=(0, 0, 0), matrix=Matrix.Rotation(math.pi / 2, 3, "X"), verts=bm_r.verts)
+            link_mesh("PortholeRing", bm_r, trim_mat, parent=root, loc=(px, fy, 5.6))
+            bm_g = bmesh.new()
+            bmesh.ops.create_cone(bm_g, cap_ends=True, segments=14, radius1=0.68, radius2=0.68, depth=0.30)
+            bmesh.ops.rotate(bm_g, cent=(0, 0, 0), matrix=Matrix.Rotation(math.pi / 2, 3, "X"), verts=bm_g.verts)
+            link_mesh("AquaNeonGlass", bm_g, neon_mat, parent=root, loc=(px, fy, 5.6))
+
+        # Beacon dome on top of pylon
+        bm_bc = bmesh.new()
+        bmesh.ops.create_uvsphere(bm_bc, u_segments=12, v_segments=8, radius=0.58)
+        link_mesh("LighthouseBeacon", bm_bc, beacon_mat, parent=root, loc=(px, 0, 9.6))
+
+    # Overhead steel bridge beam across bulkhead crown
+    bm_top = bmesh.new()
+    bmesh.ops.create_cube(bm_top, size=1.0)
+    bmesh.ops.scale(bm_top, vec=(14.0, 2.8, 1.3), verts=bm_top.verts)
+    link_mesh("BulkheadCrown", bm_top, steel_mat, parent=root, loc=(0, 0, 12.1), bevel=0.12)
+
+    export_glb("prop_aqua_portal")
+
+
+# ============================================================
+# 15. Ngarai Tirta Scenic Riverside Wooden Watermill (Track 5!)
+# ============================================================
+def build_waterwheel_mill():
+    clear_scene()
+    root = make_empty("CanyonWatermill")
+    stone_mat = make_mat("MillStoneMat", (0.50, 0.47, 0.42), roughness=0.90)
+    wood_mat = make_mat("MillWoodMat", (0.46, 0.29, 0.15), roughness=0.84)
+    dark_wood = make_mat("MillDarkWoodMat", (0.28, 0.17, 0.09), roughness=0.88)
+    roof_mat = make_mat("MillRoofMat", (0.64, 0.28, 0.16), roughness=0.82)
+    win_mat = make_mat("MillWinGlowMat", (1.0, 0.86, 0.42), roughness=0.2, emission=(1.0, 0.78, 0.28), emission_strength=1.8)
+
+    # Stone ground-floor millhouse base
+    bm_base = bmesh.new()
+    bmesh.ops.create_cube(bm_base, size=1.0)
+    bmesh.ops.scale(bm_base, vec=(6.2, 5.4, 3.8), verts=bm_base.verts)
+    link_mesh("CoastalRock_MillBase", bm_base, stone_mat, parent=root, loc=(0, 0, 1.9), bevel=0.10)
+
+    # Timber-framed upper floor
+    bm_up = bmesh.new()
+    bmesh.ops.create_cube(bm_up, size=1.0)
+    bmesh.ops.scale(bm_up, vec=(6.5, 5.7, 3.2), verts=bm_up.verts)
+    link_mesh("HutWood", bm_up, wood_mat, parent=root, loc=(0, 0, 5.3), bevel=0.06)
+
+    # Glowing warm cottage windows
+    for wy in (-2.88, 2.88):
+        for wx in (-1.5, 1.5):
+            bm_w = bmesh.new()
+            bmesh.ops.create_cube(bm_w, size=1.0)
+            bmesh.ops.scale(bm_w, vec=(1.1, 0.18, 1.25), verts=bm_w.verts)
+            link_mesh("MillWindow", bm_w, win_mat, parent=root, loc=(wx, wy, 5.3))
+
+    # Pitched gabled terracotta roof
+    bm_rf = bmesh.new()
+    bmesh.ops.create_cone(bm_rf, cap_ends=True, segments=4, radius1=5.4, radius2=0.2, depth=3.6)
+    bmesh.ops.rotate(bm_rf, cent=(0, 0, 0), matrix=Matrix.Rotation(math.pi / 4, 3, "Z"), verts=bm_rf.verts)
+    link_mesh("ThatchRoof", bm_rf, roof_mat, parent=root, loc=(0, 0, 8.6))
+
+    # Rotating wooden paddle waterwheel on +X side of mill!
+    wheel_piv = make_empty("WaterWheelSpin", parent=root, loc=(3.8, 0, 2.7))
+    # Axle shaft
+    make_tube("ShipWood", [(-0.8, 0, 0), (0.8, 0, 0)], 0.28, dark_wood, parent=wheel_piv, radial_segs=10)
+    # Twin concentric wooden rim hoops + 12 paddles + spokes
+    R_OUT, R_IN = 3.2, 2.45
+    for rx in (-0.52, 0.52):
+        pts_o = [(rx, math.cos(i / 24 * math.tau) * R_OUT, math.sin(i / 24 * math.tau) * R_OUT) for i in range(25)]
+        make_tube("ShipWood", pts_o, 0.14, dark_wood, parent=wheel_piv, radial_segs=6, cap=False)
+        pts_i = [(rx, math.cos(i / 24 * math.tau) * R_IN, math.sin(i / 24 * math.tau) * R_IN) for i in range(25)]
+        make_tube("ShipWood", pts_i, 0.10, dark_wood, parent=wheel_piv, radial_segs=6, cap=False)
+    for k in range(12):
+        a = k / 12 * math.tau
+        cy, cz = math.cos(a), math.sin(a)
+        if k % 2 == 0:
+            for rx in (-0.42, 0.42):
+                make_tube("ShipWood", [(rx, 0, 0), (rx, cy * R_OUT, cz * R_OUT)], 0.11, wood_mat, parent=wheel_piv, radial_segs=6)
+        bm_pd = bmesh.new()
+        bmesh.ops.create_cube(bm_pd, size=1.0)
+        bmesh.ops.scale(bm_pd, vec=(1.15, 0.12, 0.85), verts=bm_pd.verts)
+        link_mesh("ShipWood", bm_pd, wood_mat, parent=wheel_piv, loc=(0, cy * 2.82, cz * 2.82), rot=(a, 0, 0))
+
+    export_glb("prop_waterwheel_mill")
+
+
 if __name__ == "__main__":
-    build_lighthouse()
-    build_shipwreck_arch()
-    build_start_gate()
-    build_palm_tree()
-    build_beach_hut()
-    build_giant_mushroom()
-    build_snow_pine()
-    build_volcano_arch()
-    build_item_crate()
-    build_missile()
-    build_trophy()
-    print("ALL 11 BLENDER HERO PROPS EXPORTED SUCCESSFULLY!")
+    import sys
+    only_ngarai = "--only-ngarai" in sys.argv
+    if not only_ngarai:
+        build_lighthouse()
+        build_shipwreck_arch()
+        build_start_gate()
+        build_palm_tree()
+        build_beach_hut()
+        build_giant_mushroom()
+        build_snow_pine()
+        build_volcano_arch()
+        build_item_crate()
+        build_missile()
+        build_trophy()
+    build_bridge_tower()
+    build_tunnel_portal()
+    build_aqua_portal()
+    build_waterwheel_mill()
+    print("ALL BLENDER HERO PROPS EXPORTED SUCCESSFULLY!")

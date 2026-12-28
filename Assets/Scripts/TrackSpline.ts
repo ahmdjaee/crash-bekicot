@@ -1,6 +1,15 @@
-// Single-source-of-truth 3D Catmull-Rom track spline for all 4 tracks (elevation, ramps, pads, ice, boxes, colliders)
+// Single-source-of-truth 3D Catmull-Rom track spline for all tracks (elevation, ramps, pads, ice, bridges, tunnels, waters, boxes, colliders)
 import * as THREE from "three";
-import { getTrackById, TrackDef, TrackId } from "./BekicotConfig";
+import { getTrackById, TrackDef, TrackId, TrackSpanDef } from "./BekicotConfig";
+
+export interface TrackSpanRange {
+  tStart: number;
+  tEnd: number;
+  iStart: number;
+  iEnd: number;
+  style: string;
+  waterY?: number;
+}
 
 export interface LaunchZone {
   idx: number;
@@ -62,17 +71,25 @@ export interface TrackSplineData {
   tangents: THREE.Vector3[];
   normals: THREE.Vector3[]; // +normal = RIGHT side of track
   trackLen: number;
+  maxRadius: number;
   launchZones: LaunchZone[];
   pads: TrackZoneRect[];
   iceZones: TrackZoneRect[];
+  bridgeSpans: TrackSpanRange[];
+  tunnelSpans: TrackSpanRange[];
+  waterSpans: TrackSpanRange[];
   boxes: ItemBoxDef[];
   colliders: CircleCollider[];
   slot(k: number): GridSlot;
   nearest(x: number, z: number, hint: number): NearestResult;
   sampleTrackGround(x: number, z: number, idx: number): GroundSample;
   trackDistY(x: number, z: number): [number, number];
+  trackDistIdxY(x: number, z: number): [number, number, number];
   groundHeightAt(x: number, z: number): number;
   zoneHit(zone: TrackZoneRect, x: number, z: number, kartRadius?: number): boolean;
+  inBridge(idx: number): TrackSpanRange | null;
+  inTunnel(idx: number): TrackSpanRange | null;
+  inWater(idx: number): TrackSpanRange | null;
 }
 
 const _splineCache = new Map<TrackId, TrackSplineData>();
@@ -113,12 +130,105 @@ export function buildTrackSpline(def: TrackDef): TrackSplineData {
       }
     }
   }
+  const toSpans = (list?: TrackSpanDef[]): TrackSpanRange[] =>
+    (list || []).map((s) => ({
+      tStart: s.tStart,
+      tEnd: s.tEnd,
+      iStart: Math.max(0, Math.min(N - 1, Math.floor(s.tStart * N))),
+      iEnd: Math.max(0, Math.min(N - 1, Math.floor(s.tEnd * N))),
+      style: s.style,
+      waterY: s.waterY,
+    }));
+
+  const bridgeSpans = toSpans(def.bridges);
+  const tunnelSpans = toSpans(def.tunnels);
+  const waterSpans = toSpans(def.waters);
+
+  const isInSubmergedTunnelZone = (idx: number): boolean => {
+    for (const ts of tunnelSpans) {
+      if (ts.style === "aqua" && idx >= ts.iStart - 8 && idx <= ts.iEnd + 8) return true;
+    }
+    return false;
+  };
   for (let i = 0; i < N; i++) {
-    if (pts[i].y < 0.25) pts[i].y = 0.25;
+    if (!isInSubmergedTunnelZone(i) && pts[i].y < 0.25) pts[i].y = 0.25;
+  }
+
+  // Smoothly level shallow water crossing roadbed to realistic ankle-deep depth (~0.12m under waterY)
+  // so karts splash cleanly through shallow flowing water without submerging their chassis!
+  for (const w of def.waters || []) {
+    if (w.style !== "shallow") continue;
+    const wy = w.waterY ?? 0.74;
+    const targetBedY = wy - 0.12;
+    const iS = Math.floor(w.tStart * N);
+    const iE = Math.floor(w.tEnd * N);
+    const blend = 6;
+    for (let i = iS; i <= iE; i++) {
+      const k = ((i % N) + N) % N;
+      const dEdge = Math.min(i - iS, iE - i);
+      const u = Math.max(0, Math.min(1, dEdge / blend));
+      const s = u * u * (3 - 2 * u);
+      pts[k].y = pts[k].y * (1 - s) + targetBedY * s;
+    }
   }
 
   let trackLen = 0;
-  for (let i = 0; i < N; i++) trackLen += pts[i].distanceTo(pts[(i + 1) % N]);
+  let maxRadius = 0;
+  for (let i = 0; i < N; i++) {
+    trackLen += pts[i].distanceTo(pts[(i + 1) % N]);
+    const r = Math.hypot(pts[i].x, pts[i].z);
+    if (r > maxRadius) maxRadius = r;
+  }
+
+  // Unified continuous S-shaped canyon river centerline + western river bay flowing RIGHT OVER the sunken underwater tunnel!
+  let riverPts2D: [number, number][] = [];
+  let riverBayPts2D: [number, number][] = [];
+  if (def.id === "ngarai") {
+    const rCtrl = [
+      [380, -180], [280, -140], [198, -102], [115, -62], [35, -22],
+      [-38, 35], [-74, -4], [-112, -55], [-132, -130], [-145, -205], [-168, -360],
+    ].map(([rx, rz]) => new THREE.Vector3(rx, 0, rz));
+    const rCurve = new THREE.CatmullRomCurve3(rCtrl, false, "catmullrom", 0.5);
+    riverPts2D = rCurve.getSpacedPoints(120).map((v) => [v.x, v.z]);
+
+    // Natural western river arm branching from the main canyon river directly over the submerged underwater tunnel!
+    const bCtrl = [
+      [-108, -42], [-168, -32], [-226, -24], [-292, -22], [-375, -28],
+    ].map(([rx, rz]) => new THREE.Vector3(rx, 0, rz));
+    const bCurve = new THREE.CatmullRomCurve3(bCtrl, false, "catmullrom", 0.5);
+    riverBayPts2D = bCurve.getSpacedPoints(64).map((v) => [v.x, v.z]);
+  }
+
+  function polyDist(list: [number, number][], x: number, z: number): number {
+    if (!list.length) return 1e9;
+    let minD2 = 1e18;
+    for (let i = 0; i < list.length; i++) {
+      const dx = x - list[i][0];
+      const dz = z - list[i][1];
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD2) minD2 = d2;
+    }
+    return Math.sqrt(minD2);
+  }
+
+  function riverDist(x: number, z: number): number {
+    return Math.min(polyDist(riverPts2D, x, z), polyDist(riverBayPts2D, x, z));
+  }
+
+  const matchSpan = (spans: TrackSpanRange[], idx: number): TrackSpanRange | null => {
+    const k = ((idx % N) + N) % N;
+    for (const s of spans) {
+      if (s.iStart <= s.iEnd) {
+        if (k >= s.iStart && k <= s.iEnd) return s;
+      } else {
+        if (k >= s.iStart || k <= s.iEnd) return s;
+      }
+    }
+    return null;
+  };
+  const inBridge = (idx: number) => matchSpan(bridgeSpans, idx);
+  const inTunnel = (idx: number) => matchSpan(tunnelSpans, idx);
+  const inWater = (idx: number) => matchSpan(waterSpans, idx);
 
   const tangents: THREE.Vector3[] = [];
   const normals: THREE.Vector3[] = [];
@@ -156,13 +266,19 @@ export function buildTrackSpline(def: TrackDef): TrackSplineData {
     return { t, idx, cx: p.x, cz: p.z, cy: p.y, tx: tg.x, tz: tg.z, w: width * 0.82, l: 15.0 };
   });
 
-  const boxes: ItemBoxDef[] = def.boxes.map((t, k) => {
+  // 4 random item boxes lined up side-by-side in 1 row across the road at every checkpoint
+  const boxes: ItemBoxDef[] = [];
+  const boxRowOffsets = [-1.5, -0.5, 0.5, 1.5];
+  const boxSpacing = width * 0.205;
+  for (const t of def.boxes) {
     const idx = ((Math.floor(t * N) % N) + N) % N;
     const p = pts[idx];
     const n = normals[idx];
-    const lane = [0, -1, 1][k % 3] * (width * 0.2);
-    return { t, idx, x: p.x + n.x * lane, y: p.y + 1.35, z: p.z + n.z * lane, lane };
-  });
+    for (const off of boxRowOffsets) {
+      const lane = off * boxSpacing;
+      boxes.push({ t, idx, x: p.x + n.x * lane, y: p.y + 1.35, z: p.z + n.z * lane, lane });
+    }
+  }
 
   const colliders: CircleCollider[] = [];
   if (def.id === "pantai") {
@@ -174,9 +290,10 @@ export function buildTrackSpline(def: TrackDef): TrackSplineData {
     }
   }
 
-  function trackDistY(x: number, z: number): [number, number] {
+  function trackDistIdxY(x: number, z: number): [number, number, number] {
     let minD2 = 1e18;
     let bestY = 0;
+    let bestIdx = 0;
     for (let i = 0; i < N; i++) {
       const dx = x - pts[i].x;
       const dz = z - pts[i].z;
@@ -184,22 +301,106 @@ export function buildTrackSpline(def: TrackDef): TrackSplineData {
       if (d2 < minD2) {
         minD2 = d2;
         bestY = pts[i].y;
+        bestIdx = i;
       }
     }
-    return [Math.sqrt(minD2), bestY];
+    return [Math.sqrt(minD2), bestY, bestIdx];
   }
+
+  function trackDistY(x: number, z: number): [number, number] {
+    const [d, y] = trackDistIdxY(x, z);
+    return [d, y];
+  }
+
+  const clampR = Math.max(354, maxRadius + 155);
 
   function groundHeightAt(x: number, z: number): number {
     const amp = def.reliefAmp;
     const h =
       amp * Math.sin(x * 0.02) * Math.cos(z * 0.017) +
       amp * 0.42 * Math.sin(x * 0.05 + 1) * Math.cos(z * 0.043);
-    const [dist, baseRoadY] = trackDistY(x, z);
+    const [dist, baseRoadY, bestIdx] = trackDistIdxY(x, z);
+
+    // Bridge gorge carving: deeply carve a scenic river chasm directly underneath elevated bridges!
+    if (bridgeSpans.length > 0) {
+      const bSpan = inBridge(bestIdx);
+      if (bSpan) {
+        const edgeDist = Math.min(bestIdx - bSpan.iStart, bSpan.iEnd - bestIdx);
+        const fadeAlong = Math.max(0, Math.min(1, edgeDist / 7));
+        const smoothAlong = fadeAlong * fadeAlong * (3 - 2 * fadeAlong);
+        const fadeAcross = 1 - Math.max(0, Math.min(1, (dist - half - 18) / 36));
+        const gorgeFloor = (bSpan.waterY ?? 0.72) - 4.2 + h * 0.25;
+        const normalT = Math.max(0, Math.min(1, (dist - half - 8) / 18));
+        const normalS = normalT * normalT * (3 - 2 * normalT);
+        const normalG = baseRoadY + (h - baseRoadY) * normalS;
+        const blend = smoothAlong * fadeAcross;
+        return normalG * (1 - blend) + gorgeFloor * blend;
+      }
+    }
+
     const t = Math.max(0, Math.min(1, (dist - half - 8) / 18));
     const s = t * t * (3 - 2 * t);
     let g = baseRoadY + (h - baseRoadY) * s;
-    if (Math.hypot(x, z) < 354) g = Math.max(-0.05, g);
-    const underRoad = Math.max(0, 1 - Math.max(0, (dist - half - 0.5) / 4.5));
+
+    // Unified continuous canyon river basin, sunken underwater tunnel river bay & mesa cliffs on Ngarai Tirta!
+    if (def.id === "ngarai") {
+      const wy = waterSpans[0]?.waterY ?? 0.74;
+      const wSpan = inWater(bestIdx);
+      const tSpan = inTunnel(bestIdx);
+      const isUnderwaterMid = !!(tSpan && tSpan.style === "aqua" && baseRoadY + 8.4 < wy - 0.35);
+      const isUnderwaterBank = !!(tSpan && tSpan.style === "aqua" && !isUnderwaterMid);
+      const rd = riverDist(x, z);
+
+      if (wSpan) {
+        // Gentle natural riverbed flanking the shallow cobblestone ford
+        const edgeAlong = Math.min(bestIdx - wSpan.iStart, wSpan.iEnd - bestIdx);
+        const alongS = Math.max(0, Math.min(1, edgeAlong / 5));
+        const outFromRoad = Math.max(0, Math.min(1, (dist - half - 2) / 28));
+        const fordFloor = wy - 0.14 - 1.15 * Math.sin(outFromRoad * Math.PI * 0.65);
+        const blend = alongS * (1 - Math.max(0, Math.min(1, (dist - half - 28) / 22)));
+        g = g * (1 - blend) + fordFloor * blend;
+      } else if (isUnderwaterMid) {
+        // Deep submerged underwater tunnel channel: keep terrain cleanly below the sunken road inside the tube
+        // and carved below river level across the flanking bay so the REAL river flows overhead!
+        const tubeBlend = 1 - Math.max(0, Math.min(1, (dist - half - 2) / 14));
+        const bayFloor = wy - 4.0 + h * 0.2;
+        const tubeFloor = baseRoadY - 2.0;
+        const outerFade = 1 - Math.max(0, Math.min(1, (dist - half - 42) / 36));
+        const target = bayFloor * (1 - tubeBlend) + tubeFloor * tubeBlend;
+        g = g * (1 - outerFade) + target * outerFade;
+      } else if (isUnderwaterBank) {
+        // Riverbank bluffs where the tunnel dives into / climbs out of the shore:
+        // keep roadbed trench strictly clear of terrain while banks rise naturally around the portals!
+        const inCut = 1 - Math.max(0, Math.min(1, (dist - half - 1.5) / 8.5));
+        const bankHill = Math.max(wy + 3.2, baseRoadY + 5.5) + h * 0.35;
+        g = bankHill * (1 - inCut) + (baseRoadY - 1.4) * inCut;
+      } else {
+        const outerMesa = Math.max(0, Math.min(1, (dist - half - 24) / 55));
+        const canyonWall = outerMesa * outerMesa * (10.5 + 4.8 * Math.sin(x * 0.018 + z * 0.015));
+        g += canyonWall;
+      }
+
+      // Carve the continuous valley river & western bay channel everywhere safely clear of dry roads & tunnel portals!
+      const roadProtect = wSpan
+        ? 0
+        : isUnderwaterMid
+          ? 0
+          : isUnderwaterBank
+            ? Math.max(0, Math.min(1, (dist - half - 16) / 16))
+            : Math.max(0, Math.min(1, (dist - half - 5) / 16));
+      if (rd < 56 && (wSpan || roadProtect > 0.01)) {
+        const rT = Math.max(0, Math.min(1, (rd - 18) / 38));
+        const rSmooth = 1 - rT * rT * (3 - 2 * rT);
+        const riverFloor = wy - 3.6 + h * 0.25;
+        const carve = rSmooth * (wSpan ? Math.max(0, Math.min(1, (dist - half - 2) / 14)) : roadProtect);
+        g = g * (1 - carve) + riverFloor * carve;
+      }
+    } else if (Math.hypot(x, z) < clampR) {
+      g = Math.max(-0.05, g);
+    }
+
+    const inW = !!inWater(bestIdx);
+    const underRoad = inW ? 0 : Math.max(0, 1 - Math.max(0, (dist - half - 0.5) / 4.5));
     g -= underRoad * 0.72;
     return g;
   }
@@ -256,7 +457,7 @@ export function buildTrackSpline(def: TrackDef): TrackSplineData {
   function nearest(x: number, z: number, hint: number): NearestResult {
     let best = 0;
     let bd = 1e18;
-    for (let k = -14; k <= 14; k++) {
+    for (let k = -18; k <= 18; k++) {
       const i = (((hint + k) % N) + N) % N;
       const dx = x - pts[i].x;
       const dz = z - pts[i].z;
@@ -307,8 +508,9 @@ export function buildTrackSpline(def: TrackDef): TrackSplineData {
   }
 
   return {
-    def, N, width, half, pts, tangents, normals, trackLen,
-    launchZones, pads, iceZones, boxes, colliders,
-    slot, nearest, sampleTrackGround, trackDistY, groundHeightAt, zoneHit,
+    def, N, width, half, pts, tangents, normals, trackLen, maxRadius,
+    launchZones, pads, iceZones, bridgeSpans, tunnelSpans, waterSpans, boxes, colliders,
+    slot, nearest, sampleTrackGround, trackDistY, trackDistIdxY, groundHeightAt, zoneHit,
+    inBridge, inTunnel, inWater,
   };
 }

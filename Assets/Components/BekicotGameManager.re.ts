@@ -1,5 +1,5 @@
 // Production-Ready Master Game Orchestrator for Crash Bekicot
-// Supports 4 Blender .glb karts, 4 dynamic semi-realistic tracks, Balap Cepat & Kejuaraan 4-Trek Cup mode!
+// Supports 4 Blender .glb karts, 5 dynamic semi-realistic tracks, 7 semi-realistic items, biome hazards & 5-Trek Cup mode!
 
 import * as RE from "rogue-engine";
 import * as THREE from "three";
@@ -80,6 +80,12 @@ export default class BekicotGameManager extends RE.Component {
   private accum = 0;
   private raceTime = 0;
   private worldElapsed = 0;
+  private waterKartBuf = [
+    { x: 0, z: 0, speedNorm: 0, inWater: false },
+    { x: 0, z: 0, speedNorm: 0, inWater: false },
+    { x: 0, z: 0, speedNorm: 0, inWater: false },
+    { x: 0, z: 0, speedNorm: 0, inWater: false },
+  ];
   private queuedHotkeys = new Set<string>();
   private onWindowKeyDown: ((e: KeyboardEvent) => void) | null = null;
   private countdownT = 0;
@@ -89,6 +95,8 @@ export default class BekicotGameManager extends RE.Component {
   private goLightTimer = 0;
   private finalLapMusicTriggered = false;
   private newRecordEarned = false;
+  private restartConfirmOpen = false;
+  private phaseBeforeConfirm: GamePhase = "racing";
 
   // Cup Championship state
   private cupActive = false;
@@ -130,13 +138,9 @@ export default class BekicotGameManager extends RE.Component {
         onStartRace: () => this.startSelectedMode(),
         onNextCupRound: () => this.advanceCupRound(),
         onResume: () => this.setPaused(false),
-        onRestart: () => {
-          if (this.cupActive && this.phase === "result" && this.cupRound >= TRACK_LIST.length - 1) {
-            this.startCupChampionship();
-          } else {
-            this.startCountdown();
-          }
-        },
+        onRestart: () => this.executeRestart(),
+        onConfirmRestart: () => this.confirmRestart(),
+        onCancelRestart: () => this.cancelRestartConfirm(),
         onBackToMenu: () => this.enterMenu(),
         onToggleMute: () => this.toggleMute(),
         onMusicVol: (v) => {
@@ -219,7 +223,7 @@ export default class BekicotGameManager extends RE.Component {
     }
     this.track = getTrackSpline(trackId);
     this.activeWorld = buildTrackWorld(scene, this.track, SharedAssets, this.envComp);
-    this.itemSys?.collectCrates(this.activeWorld.root);
+    this.itemSys?.collectCrates(this.activeWorld.root, this.track);
     this.ui?.setMinimapTrack(this.track);
     this.audio.setBiome(trackId);
   }
@@ -420,6 +424,8 @@ export default class BekicotGameManager extends RE.Component {
     const cam = RE.Runtime.camera;
     if (cam) this.chaseCam.reset(cam);
 
+    this.restartConfirmOpen = false;
+    this.ui?.setRestartConfirm(false);
     this.ui?.setCountdown(null);
     this.ui?.syncMenuSelection(this.save);
     this.ui?.setScreen("menu");
@@ -433,6 +439,8 @@ export default class BekicotGameManager extends RE.Component {
     if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    this.restartConfirmOpen = false;
+    this.ui?.setRestartConfirm(false);
     this.phase = "countdown";
     this.accum = 0;
     this.raceTime = 0;
@@ -462,6 +470,43 @@ export default class BekicotGameManager extends RE.Component {
     if (this.enableMusic) this.music.play("race", this.track.def.id);
   }
 
+  private executeRestart() {
+    this.restartConfirmOpen = false;
+    this.ui?.setRestartConfirm(false);
+    if (this.cupActive && this.phase === "result" && this.cupRound >= TRACK_LIST.length - 1) {
+      this.startCupChampionship();
+    } else {
+      this.startCountdown();
+    }
+  }
+
+  private requestRestartConfirm() {
+    if (this.restartConfirmOpen) return;
+    this.phaseBeforeConfirm = this.phase;
+    this.restartConfirmOpen = true;
+    this.audio.setEngineActive(false);
+    this.music.setDucked(true);
+    const isCupRestart = this.cupActive && this.phase === "result" && this.cupRound >= TRACK_LIST.length - 1;
+    const msg = isCupRestart
+      ? "Yakin ingin mengulang seri Kejuaraan dari awal?"
+      : "Yakin ingin mengulang balapan dari awal? Progres lap saat ini akan direset.";
+    this.ui?.setRestartConfirm(true, msg);
+  }
+
+  private confirmRestart() {
+    if (!this.restartConfirmOpen) return;
+    this.executeRestart();
+  }
+
+  private cancelRestartConfirm() {
+    if (!this.restartConfirmOpen) return;
+    this.restartConfirmOpen = false;
+    this.ui?.setRestartConfirm(false);
+    if (this.phaseBeforeConfirm === "racing" || this.phaseBeforeConfirm === "countdown") {
+      this.music.setDucked(false);
+    }
+  }
+
   private setPaused(paused: boolean) {
     if (paused && (this.phase === "racing" || this.phase === "countdown")) {
       this.phase = "paused";
@@ -488,7 +533,19 @@ export default class BekicotGameManager extends RE.Component {
     if (this.phase === "loading") return;
     const dt = Math.min(RE.Runtime.deltaTime || 0.016, 0.05);
     this.worldElapsed += dt;
-    this.activeWorld?.update(dt, this.worldElapsed);
+    for (let i = 0; i < 4; i++) {
+      const r = this.racers[i];
+      const slot = this.waterKartBuf[i];
+      if (r) {
+        slot.x = r.pos.x;
+        slot.z = r.pos.z;
+        slot.speedNorm = Math.min(1.4, Math.abs(r.speed) / 36);
+        slot.inWater = r.inWater;
+      } else {
+        slot.inWater = false;
+      }
+    }
+    this.activeWorld?.update(dt, this.worldElapsed, this.waterKartBuf);
     if (this.trophyMesh) this.trophyMesh.rotation.y += dt * 1.4;
 
     const kb = RE.Input.keyboard;
@@ -510,6 +567,19 @@ export default class BekicotGameManager extends RE.Component {
       return;
     }
 
+    if (this.restartConfirmOpen) {
+      if (hit("Enter")) {
+        this.confirmRestart();
+        return;
+      }
+      if (hit("Escape") || hit("KeyR")) {
+        this.cancelRestartConfirm();
+        return;
+      }
+      this.queuedHotkeys.clear();
+      return;
+    }
+
     if (hit("Escape")) {
       if (this.phase === "racing" || this.phase === "countdown") this.setPaused(true);
       else if (this.phase === "paused") this.setPaused(false);
@@ -518,12 +588,8 @@ export default class BekicotGameManager extends RE.Component {
       this.advanceCupRound();
       return;
     }
-    if (hit("KeyR") && (this.phase === "racing" || this.phase === "paused" || this.phase === "result")) {
-      if (this.cupActive && this.phase === "result" && this.cupRound >= TRACK_LIST.length - 1) {
-        this.startCupChampionship();
-      } else {
-        this.startCountdown();
-      }
+    if (hit("KeyR") && (this.phase === "racing" || this.phase === "countdown" || this.phase === "paused" || this.phase === "result")) {
+      this.requestRestartConfirm();
       return;
     }
 
@@ -576,14 +642,27 @@ export default class BekicotGameManager extends RE.Component {
           this.player.boostPower = 16;
           this.player.speed = 20;
           if (this.enableAudio) this.audio.playBoost();
-          this.particles?.spawnBurst(this.player.pos.x, this.player.worldY + 0.4, this.player.pos.z, 0x38bdf8, 12);
+          const fx = -Math.sin(this.player.heading);
+          const fz = -Math.cos(this.player.heading);
+          this.particles?.spawnBoostIgnition(this.player.pos.x - fx * 1.2, this.player.worldY + 0.2, this.player.pos.z - fz * 1.2, 0x38bdf8, fx, fz);
           this.ui?.showToast("🚀 START BOOST!", 1.5, "#0284c7");
         } else if (this.gasHeldEarly && gas) {
           this.player.spinTime = 0.55;
           this.player.spinDur = 0.55;
           this.player.spinKind = "flood";
           if (this.enableAudio) this.audio.playEngineFlood();
-          this.particles?.spawnBurst(this.player.pos.x, this.player.worldY + 0.5, this.player.pos.z, 0x475569, 8);
+          const fx = -Math.sin(this.player.heading);
+          const fz = -Math.cos(this.player.heading);
+          for (let m = 0; m < 6; m++) {
+            this.particles?.spawnExhaustSmoke(
+              this.player.pos.x - fx * 1.35 + (Math.random() - 0.5) * 0.65,
+              this.player.worldY + 0.45,
+              this.player.pos.z - fz * 1.35 + (Math.random() - 0.5) * 0.65,
+              -fx * (1.8 + Math.random() * 2.2),
+              -fz * (1.8 + Math.random() * 2.2),
+              true
+            );
+          }
           this.ui?.showToast("💨 MESIN BANJIR! GAS SAAT ANGKA 1", 1.7, "#b91c1c");
         }
       }
@@ -623,8 +702,10 @@ export default class BekicotGameManager extends RE.Component {
       onBoost: (k, src, tier) => {
         if (!k.isPlayer) return;
         if (this.enableAudio) this.audio.playBoost(tier || (src === "pad" || src === "trick" ? 2 : 1));
-        const col = src === "trick" ? 0xffd23f : tier === 3 ? 0xc26bff : tier === 2 ? 0xff9f1c : 0x38bdf8;
-        this.particles?.spawnBurst(k.pos.x, k.worldY + 0.35, k.pos.z, col, 9);
+        const col = src === "trick" ? 0xffd23f : tier === 3 ? 0xc084fc : tier === 2 ? 0xff9f1c : 0x38bdf8;
+        const fx = -Math.sin(k.heading);
+        const fz = -Math.cos(k.heading);
+        this.particles?.spawnBoostIgnition(k.pos.x - fx * 1.1, k.worldY + 0.15, k.pos.z - fz * 1.1, col, fx, fz);
         if (src === "drift") {
           const msg = tier === 3 ? "🔥 ULTRA DRIFT TURBO!" : tier === 2 ? "⚡ SUPER DRIFT TURBO!" : "💨 DRIFT TURBO!";
           this.ui?.showToast(msg, 1.2, tier === 3 ? "#9333ea" : tier === 2 ? "#ea580c" : "#0284c7");
@@ -666,11 +747,14 @@ export default class BekicotGameManager extends RE.Component {
         }
       },
       onKartBump: (a, b, imp, mx, my, mz, bash) => {
-        this.particles?.spawnBurst(mx, my, mz, bash ? 0x38e8ff : 0xffcc44, bash ? 12 : 8);
+        this.particles?.spawnKartCollisionFX(mx, my, mz, imp, !!bash);
         if ((a.isPlayer || b.isPlayer) && a.bumpSnd <= this.raceTime) {
-          a.bumpSnd = b.bumpSnd = this.raceTime + 0.30;
-          if (this.enableAudio) this.audio.playKartBump(Math.min(1.35, (imp / 11) * (bash ? 1.2 : 1.0)), !!bash);
-          if (bash || imp > 10.0) this.chaseCam.triggerShake(bash ? 0.32 : 0.20);
+          a.bumpSnd = b.bumpSnd = this.raceTime + (bash ? 0.28 : 0.22);
+          const sfxStrength = Math.max(0.35, Math.min(1.30, (imp / 10.5) * (bash ? 1.2 : 1.0)));
+          if (this.enableAudio) this.audio.playKartBump(sfxStrength, !!bash);
+          if (bash) this.chaseCam.triggerShake(0.26);
+          else if (imp >= 7.5) this.chaseCam.triggerShake(0.14);
+          else if (imp >= 4.0) this.chaseCam.triggerShake(0.06);
           if (bash) {
             const victim = a.spinTime > 0 ? a : b.spinTime > 0 ? b : null;
             if (victim && !victim.isPlayer) {
@@ -680,9 +764,21 @@ export default class BekicotGameManager extends RE.Component {
         }
       },
       onDust: (x, y, z, col, vx, vz) => this.particles?.spawnDust(x, y, z, col, vx, vz),
-      onSpark: (x, y, z, col) => this.particles?.spawnSpark(x, y, z, col),
-      onSkid: (x, y, z, h) => this.particles?.spawnSkid(x, y, z, h),
+      onTireSmoke: (x, y, z, col, vx, vz, inten) => this.particles?.spawnTireSmoke(x, y, z, col, vx, vz, inten),
+      onExhaustSmoke: (x, y, z, vx, vz, dark) => this.particles?.spawnExhaustSmoke(x, y, z, vx, vz, dark),
+      onSpark: (x, y, z, col, vx, vy, vz) => this.particles?.spawnSpark(x, y, z, col, vx, vy, vz),
+      onSkidPoint: (id, side, x, y, z, col, alpha, width) => this.particles?.addSkidPoint(id, side, x, y, z, col, alpha, width),
+      onSkidBreak: (id) => this.particles?.breakSkidTrail(id),
       onLandingRing: (x, y, z, col) => this.particles?.spawnLandingRing(x, y, z, col),
+      onWaterSplash: (k, x, y, z) => {
+        const fx = -Math.sin(k.heading);
+        const fz = -Math.cos(k.heading);
+        this.particles?.spawnWaterEntrySplash(x, y, z, fx, fz, Math.abs(k.speed));
+        if (k.isPlayer && this.enableAudio) this.audio.playWaterSplash();
+      },
+      onWaterSpray: (x, y, z, vx, vy, vz, intensity) => this.particles?.spawnWaterSpray(x, y, z, vx, vy, vz, intensity),
+      onWaterWake: (x, y, z, heading, intensity) => this.particles?.spawnWaterWake(x, y, z, heading, intensity),
+      onSaltSpark: (x, y, z) => this.particles?.spawnSaltSpark(x, y, z),
       onLapComplete: (k, newLap) => this.handleLapComplete(k, newLap),
     };
 
@@ -700,15 +796,21 @@ export default class BekicotGameManager extends RE.Component {
       onItemReady: (k, item) => {
         if (k.isPlayer) {
           if (this.enableAudio) this.audio.playItemGet();
-          this.ui?.showToast(`${ITEM_META[item].icon} ${ITEM_META[item].name.toUpperCase()}!`, 1.1, "#0f172a");
+          this.ui?.showToast(`${ITEM_META[item].icon} ${ITEM_META[item].name.toUpperCase()}!`, 1.2, "#0f172a");
         }
       },
-      onItemUse: (k, item) => {
+      onItemUse: (k, item, dropBehind) => {
         if (!k.isPlayer || !this.enableAudio) return;
-        if (item === "boost") this.audio.playBoost(3);
+        if (item === "boost" || item === "boost3") this.audio.playBoost(3);
         else if (item === "missile") this.audio.playMissileLaunch();
         else if (item === "shield") this.audio.playShieldOn();
         else if (item === "oil") this.audio.playOilDrop();
+        else if (item === "tnt") {
+          this.audio.playTntThrow(!!dropBehind);
+          this.ui?.showToast(dropBehind ? "🧨 BOM TNT DITARUH DI BELAKANG!" : "🧨 LEMPAR BOM TNT!", 1.1, "#b91c1c");
+        } else if (item === "storm") {
+          this.audio.playStormCast();
+        }
       },
       onMissileWarning: (target) => {
         if (target.isPlayer) {
@@ -717,19 +819,92 @@ export default class BekicotGameManager extends RE.Component {
         }
       },
       onShieldBreak: (k) => {
+        this.particles?.spawnShieldShatter(k.pos.x, k.worldY + 0.5, k.pos.z);
         if (k.isPlayer) {
           if (this.enableAudio) this.audio.playShieldBreak();
           this.ui?.showToast("🛡️ PERISAI MENAHAN SERANGAN!", 1.3, "#0891b2");
         }
       },
+      onExplosion: (x, y, z, gy, scale = 1.0) => {
+        this.particles?.spawnExplosion(x, y, z, gy, scale);
+        if (this.player) {
+          const dist = Math.hypot(this.player.pos.x - x, this.player.pos.z - z);
+          if (dist < 68) {
+            const atten = Math.max(0.22, 1 - dist / 68);
+            if (this.enableAudio) this.audio.playExplosion(atten * scale);
+            if (dist < 28) this.chaseCam.triggerShake(0.45 * atten * scale);
+          }
+        }
+      },
+      onRocketTrail: (x, y, z, vx, vz) => this.particles?.spawnRocketTrail(x, y, z, vx, vz),
+      onFuseSparks: (x, y, z) => this.particles?.spawnFuseSparks(x, y, z),
+      onTntTick: (x, y, z, urgent) => {
+        if (this.player && this.enableAudio) {
+          const dist = Math.hypot(this.player.pos.x - x, this.player.pos.z - z);
+          if (dist < 34) this.audio.playTntTick(urgent);
+        }
+      },
+      onOilSplash: (x, y, z, count) => this.particles?.spawnOilSplash(x, y, z, count),
+      onBoostIgnition: (k, col) => {
+        const fx = -Math.sin(k.heading);
+        const fz = -Math.cos(k.heading);
+        this.particles?.spawnBoostIgnition(k.pos.x - fx * 1.1, k.worldY + 0.15, k.pos.z - fz * 1.1, col, fx, fz);
+      },
+      onStormCast: (caster) => {
+        if (caster.isPlayer) {
+          this.ui?.showToast("⛈️ BADAI PETIR DILUNCURKAN!", 1.35, "#ca8a04");
+        } else if (this.player) {
+          if (this.enableAudio) this.audio.playStormCast();
+          this.ui?.showToast(
+            this.player.item === "shield" ? "⛈️ AWAS BADAI PETIR! PAKAI PERISAI (E)!" : "⛈️ AWAS BADAI PETIR!",
+            1.4,
+            "#ca8a04"
+          );
+        }
+      },
+      onLightningStrike: (target, blocked, caster) => {
+        this.particles?.spawnElectricBurst(target.pos.x, target.worldY, target.pos.z, 14);
+        if (target.isPlayer || caster.isPlayer) {
+          this.ui?.triggerLightningFlash(target.isPlayer ? 0.68 : 0.36);
+          if (this.enableAudio) this.audio.playLightningStrike(target.isPlayer);
+        }
+        if (target.isPlayer && !blocked) {
+          this.chaseCam.triggerShake(0.58);
+        }
+      },
+      onSporePuff: (x, y, z, count) => this.particles?.spawnSporePuff(x, y, z, count),
+      onSnowBurst: (x, y, z, count) => this.particles?.spawnSnowBurst(x, y, z, count),
+      onDust: (x, y, z, col, vx, vz) => this.particles?.spawnDust(x, y, z, col, vx, vz),
+      onHazardHit: (k, kind) => {
+        if (!k.isPlayer) return;
+        if (this.enableAudio) this.audio.playHazardHit(kind);
+        this.chaseCam.triggerShake(kind === "spore" ? 0.25 : 0.50);
+        const msgMap = {
+          crab: "🦀 KENA CAPIT KEPITING KARANG!",
+          spore: "🍄 TERKENA SPORA JAMUR BERACUN!",
+          magma: "🌋 KENA BATU LAVA ERUPSI!",
+          snowball: "❄️ TERTABRAK BOLA SALJU!",
+          boulder: "🪨 KENA BATU NGARAI!",
+        };
+        this.ui?.showToast(msgMap[kind], 1.35, kind === "spore" ? "#4d7c0f" : "#dc2626");
+      },
       onKartHit: (k, src, attacker) => {
         if (k.isPlayer) {
           if (this.enableAudio) this.audio.playSpinHit(src);
-          this.chaseCam.triggerShake(src === "missile" ? 0.65 : 0.52);
-          this.ui?.showToast(src === "missile" ? "💥 KENA MISIL!" : "🛢️ KEPLESET MINYAK!", 1.4, "#dc2626");
+          this.chaseCam.triggerShake(src === "missile" || src === "tnt" ? 0.68 : 0.52);
+          const hitMsg =
+            src === "missile" ? "💥 KENA MISIL!" :
+            src === "tnt" ? "🧨 TERKENA LEDAKAN BOM TNT!" :
+            src === "storm" ? "⛈️ TERSENGAT BADAI PETIR!" :
+            "🛢️ KEPLESET MINYAK!";
+          this.ui?.showToast(hitMsg, 1.4, src === "storm" ? "#ca8a04" : "#dc2626");
         } else if (attacker?.isPlayer) {
           if (this.enableAudio) this.audio.playKartBump(1.2, true);
-          this.ui?.showToast(`🎯 ${k.name.toUpperCase()} KENA MISIL!`, 1.2, "#16a34a");
+          const atkMsg =
+            src === "tnt" ? `🧨 ${k.name.toUpperCase()} KENA BOM TNT!` :
+            src === "storm" ? `⛈️ ${k.name.toUpperCase()} TERSENGAT PETIR!` :
+            `🎯 ${k.name.toUpperCase()} KENA MISIL!`;
+          this.ui?.showToast(atkMsg, 1.2, "#16a34a");
         }
       },
       onBurst: (x, y, z, col, count) => this.particles?.spawnBurst(x, y, z, col, count),
@@ -746,7 +921,7 @@ export default class BekicotGameManager extends RE.Component {
     }
 
     if (playerUseItem && this.player && this.itemSys) {
-      this.itemSys.useItem(this.player, this.racers, itemCallbacks);
+      this.itemSys.useItem(this.player, this.racers, itemCallbacks, playerInput.brake);
     }
 
     // Smooth VSync-locked sub-stepping (eliminates 0-step/2-step 1/60 accumulator aliasing micro-stutter!)
@@ -757,6 +932,7 @@ export default class BekicotGameManager extends RE.Component {
       if (this.phase === "racing") this.raceTime += stepDt;
 
       const playerProg = this.player ? this.player.progress : 0;
+      const activeHazards = this.itemSys ? this.itemSys.getActiveHazards() : [];
       for (const k of this.racers) {
         if (k.isPlayer) {
           const inp = this.phase === "racing" ? playerInput : { steer: 0, gas: false, brake: false, drift: false };
@@ -764,7 +940,7 @@ export default class BekicotGameManager extends RE.Component {
         } else {
           const aiInp = computeAIInput(
             k, this.track, diffCfg, playerProg, this.racers,
-            this.itemSys?.oils || [], this.itemSys?.crates || [], stepDt
+            activeHazards, this.itemSys?.crates || [], stepDt
           );
           stepKartPhysics(k, this.track, aiInp, tuning, stepDt, this.raceTime, physicsCallbacks);
           if (k.boostTime <= 0 && k.aiTop !== null && k.speed > k.aiTop) {
@@ -773,7 +949,7 @@ export default class BekicotGameManager extends RE.Component {
         }
       }
 
-      resolveKartCollisions(this.racers, stepDt, this.raceTime, physicsCallbacks);
+      resolveKartCollisions(this.racers, stepDt, this.raceTime, physicsCallbacks, this.track);
       this.itemSys?.stepItems(stepDt, this.racers, this.track, tuning, itemCallbacks);
       this.updateRanks();
     }
@@ -783,6 +959,17 @@ export default class BekicotGameManager extends RE.Component {
     if (this.enableAudio && this.player) {
       if (this.phase === "racing") {
         const offRoad = Math.abs(this.player.lateral) > this.track.half * 0.84;
+        let nearbyShock = 0;
+        if (this.player.shockTime <= 0) {
+          for (const r of this.racers) {
+            if (r === this.player || r.shockTime <= 0 || r.finishTime !== null) continue;
+            const d = Math.hypot(r.pos.x - this.player.pos.x, r.pos.z - this.player.pos.z);
+            if (d < 14) {
+              const s = (1 - d / 14) * Math.min(1, r.shockTime / 0.75);
+              if (s > nearbyShock) nearbyShock = s;
+            }
+          }
+        }
         this.audio.update(
           Math.abs(this.player.speed) / Math.max(tuning.topSpeed, 1),
           playerInput.gas ? 1 : 0,
@@ -790,7 +977,11 @@ export default class BekicotGameManager extends RE.Component {
           this.player.grounded,
           this.player.boostTime > 0,
           this.player.onIce,
-          offRoad
+          offRoad,
+          this.player.inWater,
+          this.player.inTunnel,
+          this.player.shockTime,
+          nearbyShock
         );
       } else {
         this.audio.setEngineActive(false);
