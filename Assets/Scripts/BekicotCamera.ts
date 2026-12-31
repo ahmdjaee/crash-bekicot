@@ -49,27 +49,28 @@ export class BekicotChaseCamera {
   }
 
   public updateShowcase(cam: THREE.Camera, kart: KartState, dt: number) {
-    this.orbitAngle += dt * 0.32;
-    // Frame hero 3/4 front-left angle looking back toward Start/Finish Arch, palms, rivals & tropical coastline!
+    this.orbitAngle += dt * 0.34;
+    // Frame hero 3/4 front-right angle so the chosen Character + Kart sit prominently on the LEFT-CENTER
+    // completely clear of the right-side selection card and right above the Personality Spotlight!
     const fx = -Math.sin(kart.heading);
     const fz = -Math.cos(kart.heading);
     const rx = Math.cos(kart.heading);
     const rz = -Math.sin(kart.heading);
-    const sweep = Math.sin(this.orbitAngle) * 0.34;
-    const dist = 5.6;
-    const fwdDist = dist * Math.cos(0.45 + sweep);
-    const sideDist = -dist * Math.sin(0.45 + sweep) - 1.1;
+    const sweep = Math.sin(this.orbitAngle) * 0.28;
+    const dist = 5.15;
+    const fwdDist = dist * Math.cos(0.42 + sweep);
+    const sideDist = -dist * Math.sin(0.42 + sweep) - 0.85;
 
     const tx = kart.pos.x + fx * fwdDist + rx * sideDist;
     const tz = kart.pos.z + fz * fwdDist + rz * sideDist;
-    const ty = kart.worldY + 2.25 + Math.sin(this.orbitAngle * 1.3) * 0.16;
+    const ty = kart.worldY + 2.02 + Math.sin(this.orbitAngle * 1.3) * 0.10;
     cam.position.set(tx, ty, tz);
 
-    // Offset look target slightly to the right so the Bekicot kart sits nicely in the left-center clear of the menu card!
-    this.tmpLook.set(kart.pos.x + rx * 1.45 - fx * 0.6, kart.worldY + 1.15, kart.pos.z + rz * 1.45 - fz * 0.6);
+    // Since camera looks backward (-fx) at kart's front, -rx is camera-RIGHT -> shifting look target to -rx puts kart cleanly on SCREEN LEFT!
+    this.tmpLook.set(kart.pos.x - rx * 1.25 - fx * 0.2, kart.worldY + 1.05, kart.pos.z - rz * 1.25 - fz * 0.2);
     cam.lookAt(this.tmpLook);
-    if (cam instanceof THREE.PerspectiveCamera && Math.abs(cam.fov - 50) > 0.1) {
-      cam.fov += (50 - cam.fov) * Math.min(1, 5 * dt);
+    if (cam instanceof THREE.PerspectiveCamera && Math.abs(cam.fov - 48) > 0.1) {
+      cam.fov += (48 - cam.fov) * Math.min(1, 5 * dt);
       cam.updateProjectionMatrix();
     }
   }

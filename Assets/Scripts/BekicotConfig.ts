@@ -1,8 +1,9 @@
-// Production-ready configuration, 5-track roster, 4 Blender kart definitions, Cup Championship & persistent save store
+// Production-ready configuration, 5-track roster, 4 unique characters + 6 vehicles (incl. 2 Special), Cup Championship & persistent save store
 
 export type TrackId = "pantai" | "hutan" | "kawah" | "salju" | "ngarai";
 export type DifficultyId = "easy" | "normal" | "hard";
-export type CharacterId = "turbo" | "besi" | "hantu" | "gesit";
+export type CharacterId = "turbo" | "karang" | "kiko" | "luna";
+export type VehicleId = "turbo" | "besi" | "hantu" | "gesit" | "naga" | "roket";
 export type GameModeId = "arcade" | "cup";
 export type QualityId = "high" | "medium" | "low";
 export type ItemType = "boost" | "boost3" | "missile" | "tnt" | "oil" | "shield" | "storm";
@@ -257,23 +258,67 @@ export interface CharacterStat {
   spinMul: number;
 }
 
+export type CharacterMood =
+  | "select"
+  | "startBoost"
+  | "boost"
+  | "trick"
+  | "taunt"
+  | "hit"
+  | "win"
+  | "lose";
+
+export type CharacterAnimStyle = "pro" | "pirate" | "shinobi" | "astro";
+
+export interface CharacterPersonality {
+  epithet: string;
+  styleLabel: string;
+  introQuote: string;
+  flairColor: number;
+  flairColor2: number;
+  animStyle: CharacterAnimStyle;
+  barks: Record<CharacterMood, string[]>;
+}
+
 export interface CharacterDef {
   id: CharacterId;
   name: string;
   icon: string;
   tagline: string;
+  shortTrait: string;
+  modelFile: string;
+  accentHex: number;
+  defaultVehicleId: VehicleId;
+  mass: number;
+  stat: CharacterStat;
+  bars: { SPD: number; ACC: number; DRF: number };
+  personality: CharacterPersonality;
+}
+
+export interface VehicleDef {
+  id: VehicleId;
+  name: string;
+  icon: string;
+  tagline: string;
+  shortTrait: string;
   modelFile: string;
   chassisHex: number;
   noseHex: number;
-  scarfHex: number;
   flameHex: number;
   boostHex: number;
-  shellTone: "amber" | "iron" | "spectral" | "coastal";
-  skinTone: "natural" | "olive" | "ghost" | "sandy";
   scale: number;
   mass: number;
   translucentGhost?: boolean;
+  special?: boolean;
+  specialBadge?: string;
   stat: CharacterStat;
+  bars: { SPD: number; ACC: number; DRF: number };
+}
+
+export interface CombinedKartSpec {
+  stat: CharacterStat;
+  mass: number;
+  scale: number;
   bars: { SPD: number; ACC: number; DRF: number };
 }
 
@@ -281,16 +326,147 @@ export const BEKICOT_CHARACTERS: CharacterDef[] = [
   {
     id: "turbo",
     name: "Turbo",
-    icon: "🔥",
-    tagline: "Aero Formula · Seimbang untuk semua trek",
+    icon: "🏁",
+    tagline: "Pembalap #7 · Seimbang untuk semua trek",
+    shortTrait: "Seimbang",
+    modelFile: "models/char_turbo.glb",
+    accentHex: 0xef4444,
+    defaultVehicleId: "turbo",
+    mass: 1.0,
+    stat: { topMul: 1.0, accelMul: 1.0, turnMul: 1.0, chargeMul: 1.0, wallMul: 1.0, spinMul: 1.0 },
+    bars: { SPD: 3, ACC: 3, DRF: 3 },
+    personality: {
+      epithet: "Si Juara Pantang Mundur",
+      styleLabel: "Energik · Pro Racer",
+      introQuote: "Ayo gaspol! Nomor 7 nggak pernah kasih kendor!",
+      flairColor: 0xef4444,
+      flairColor2: 0xfbbf24,
+      animStyle: "pro",
+      barks: {
+        select: ["Siap tancap gas!", "Nomor 7 siap juara!", "Yuk, kita balapan!"],
+        startBoost: ["START SEMPURNA! GASPOL!", "Melesat duluan, teman-teman!"],
+        boost: ["WOOHOO! KENCENG BANGET!", "TURBO MAKSIMAL!", "YEAAAH! TERUS MELAJU!"],
+        trick: ["LIHAT GAYAKU DI UDARA!", "GAYA JUARA 360°!", "MANTAP! GAYA PRO!"],
+        taunt: ["Permisi, mau lewat dulu!", "Posisi satu milikku!", "Nggak bisa ngejar, kan?!"],
+        hit: ["Aduh! Tenang, kejar lagi!", "Hei! Jangan main curang dong!", "Waduh, hampir aja!"],
+        win: ["JUARA SATU! Nomor 7 memang tak terkalahkan!", "WOOHOO! Podium teratas lagi!"],
+        lose: ["Hufft... lain kali aku pasti menang!", "Tunggu pembalasanku di ronde berikutnya!"],
+      },
+    },
+  },
+  {
+    id: "karang",
+    name: "Kapten Karang",
+    icon: "🏴‍☠️",
+    tagline: "Bajak Laut · Top speed tinggi & tahan tabrakan",
+    shortTrait: "Berat & Kuat",
+    modelFile: "models/char_karang.glb",
+    accentHex: 0xf59e0b,
+    defaultVehicleId: "besi",
+    mass: 1.14,
+    stat: { topMul: 1.03, accelMul: 0.94, turnMul: 0.95, chargeMul: 0.96, wallMul: 0.74, spinMul: 0.80 },
+    bars: { SPD: 5, ACC: 2, DRF: 2 },
+    personality: {
+      epithet: "Raja Ombak Pulau Bekicot",
+      styleLabel: "Gagah · Bajak Laut",
+      introQuote: "Hoho! Minggir bocah, kapal Kapten mau lewat!",
+      flairColor: 0xfacc15,
+      flairColor2: 0xf97316,
+      animStyle: "pirate",
+      barks: {
+        select: ["HOHO! Angkat sauh!", "Siap taklukkan trek!", "Ayo berlayar, kru!"],
+        startBoost: ["HOHO! ANGIN BURITAN!", "MAJU PENUH! MERIAM SIAP!"],
+        boost: ["ARRR! KENCANG BAGAI BADAI!", "HOHOHO! MINGGIR SEMUA!", "OMBAK BESAR DATANG!"],
+        trick: ["ARRR! KAPTEN TERBANG!", "HOHO! AKROBAT BAJAK LAUT!", "LIHAT MERIAM TERBANG INI!"],
+        taunt: ["Hahaha! Makan tuh debu!", "Minggir bocah, Kapten lewat!", "Ketinggalan jauh, nak!"],
+        hit: ["ARGH! Siapa yang berani?!", "Grrr! Cangkang emas Kapten!", "Awas kau nanti, bocah!"],
+        win: ["BWAHAHAHA! Harta dan piala milik Kapten Karang!", "Tak ada yang bisa menumbangkan Raja Ombak!"],
+        lose: ["GRRR! Ini pasti gara-gara angin buruk!", "Awas saja! Kapten tak pernah menyerah!"],
+      },
+    },
+  },
+  {
+    id: "kiko",
+    name: "Kiko",
+    icon: "🥷",
+    tagline: "Shinobi Rimba · Tikungan tajam & drift tercepat",
+    shortTrait: "Master Drift",
+    modelFile: "models/char_kiko.glb",
+    accentHex: 0x10b981,
+    defaultVehicleId: "hantu",
+    mass: 0.92,
+    stat: { topMul: 0.97, accelMul: 1.04, turnMul: 1.09, chargeMul: 1.14, wallMul: 1.10, spinMul: 1.06 },
+    bars: { SPD: 2, ACC: 4, DRF: 5 },
+    personality: {
+      epithet: "Bayangan Rimba Jamur",
+      styleLabel: "Tenang · Shinobi",
+      introQuote: "Cepat seperti angin, senyap di setiap tikungan.",
+      flairColor: 0x10b981,
+      flairColor2: 0x86efac,
+      animStyle: "shinobi",
+      barks: {
+        select: ["Hmph. Tugas diterima.", "Fokus setajam katana.", "Seperti angin rimba."],
+        startBoost: ["Jurus kilat... mulai!", "Langkah pertama menentukan."],
+        boost: ["Secepat kilat!", "Hiyah! Angin menyertai!", "Bayangan tak terkejar."],
+        trick: ["Teknik bayangan udara!", "Lompatan shinobi!", "Sempurna. Tanpa cela."],
+        taunt: ["Terlalu lambat.", "Bayanganku pun tak kau kejar.", "Celahmu terlalu terbuka."],
+        hit: ["Cih... lengah sesaat!", "Hm. Tidak akan terulang.", "Bukan masalah besar."],
+        win: ["Misi selesai dengan sempurna. Hormatku.", "Kecepatan tanpa disiplin hanyalah angin kosong."],
+        lose: ["Kekalahan ini jadi latihan berharga.", "Hmph... aku harus mempertajam jurusku lagi."],
+      },
+    },
+  },
+  {
+    id: "luna",
+    name: "Luna",
+    icon: "🚀",
+    tagline: "Astro Racer · Akselerasi kosmik paling galak",
+    shortTrait: "Aksel Cepat",
+    modelFile: "models/char_luna.glb",
+    accentHex: 0x38bdf8,
+    defaultVehicleId: "gesit",
+    mass: 0.96,
+    stat: { topMul: 0.99, accelMul: 1.09, turnMul: 1.02, chargeMul: 1.04, wallMul: 0.94, spinMul: 0.96 },
+    bars: { SPD: 3, ACC: 5, DRF: 4 },
+    personality: {
+      epithet: "Penjelajah Bintang Ceria",
+      styleLabel: "Ceria · Astro Racer",
+      introQuote: "Wihii! Siap meluncur melampaui kecepatan cahaya~!",
+      flairColor: 0x38bdf8,
+      flairColor2: 0xe879f9,
+      animStyle: "astro",
+      barks: {
+        select: ["Wihii~ ayo berangkat!", "Roket siap meluncur! ✨", "Yey! Main bareng bintang!"],
+        startBoost: ["3-2-1... MELUNCUR~!", "WOOOSH! Kecepatan cahaya!"],
+        boost: ["WIHII~! BINTANG JATUH!", "HYPERDRIVE AKTIF~ ✨", "KENCENG BANGET, YEY!"],
+        trick: ["YEEEY! ZERO GRAVITY~!", "Muter-muter di angkasa! ✨", "Wihii, lihat bintangnya!"],
+        taunt: ["Dadah~ lewat dulu ya! ✨", "Hehe, kena deh~!", "Sampai jumpa di garis finis~"],
+        hit: ["Waaa! Bintangnya muter~!", "Aduhduh, pusing nih~!", "Eh?! Kok nabrak sih~!"],
+        win: ["YEEEY! Menang sampai ke galaksi! ✨🚀", "Wihii~ Luna bintang paling terang hari ini!"],
+        lose: ["Huwaa~ roketnya kehabisan bintang...", "Nggak apa-apa, nanti meluncur lebih kencang lagi~!"],
+      },
+    },
+  },
+];
+
+export function pickCharacterBark(char: CharacterDef, mood: CharacterMood): string {
+  const list = char.personality.barks[mood];
+  if (!list || list.length === 0) return char.personality.introQuote;
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+export const BEKICOT_VEHICLES: VehicleDef[] = [
+  {
+    id: "turbo",
+    name: "Aero Formula",
+    icon: "🏎️",
+    tagline: "Chassis aerodinamis seimbang di semua lintasan",
+    shortTrait: "Seimbang",
     modelFile: "models/kart_turbo.glb",
     chassisHex: 0xc81e1e,
     noseHex: 0xf59e0b,
-    scarfHex: 0xdc2626,
     flameHex: 0x38bdf8,
     boostHex: 0x38bdf8,
-    shellTone: "amber",
-    skinTone: "natural",
     scale: 1.0,
     mass: 1.0,
     stat: { topMul: 1.0, accelMul: 1.0, turnMul: 1.0, chargeMul: 1.0, wallMul: 1.0, spinMul: 1.0 },
@@ -298,63 +474,118 @@ export const BEKICOT_CHARACTERS: CharacterDef[] = [
   },
   {
     id: "besi",
-    name: "Cangkang Besi",
+    name: "Tank Besi",
     icon: "🛡️",
-    tagline: "Ironclad Tank · Tahan dinding & misil",
+    tagline: "Bumper baja berat · Tahan dinding & benturan",
+    shortTrait: "Tahan Banting",
     modelFile: "models/kart_besi.glb",
     chassisHex: 0x3b4454,
     noseHex: 0xf97316,
-    scarfHex: 0xd97706,
     flameHex: 0xff9f1c,
     boostHex: 0xffb04a,
-    shellTone: "iron",
-    skinTone: "olive",
     scale: 1.06,
-    mass: 1.18,
-    stat: { topMul: 1.02, accelMul: 0.85, turnMul: 0.93, chargeMul: 0.92, wallMul: 0.45, spinMul: 0.60 },
-    bars: { SPD: 3, ACC: 2, DRF: 2 },
+    mass: 1.16,
+    stat: { topMul: 1.01, accelMul: 0.90, turnMul: 0.94, chargeMul: 0.94, wallMul: 0.56, spinMul: 0.70 },
+    bars: { SPD: 4, ACC: 2, DRF: 2 },
   },
   {
     id: "hantu",
-    name: "Siput Hantu",
+    name: "Phantom GT",
     icon: "👻",
-    tagline: "Phantom Racer · Drift & charge tercepat",
+    tagline: "Sayap ringan · Charge drift & sudut belok super",
+    shortTrait: "Drift Pro",
     modelFile: "models/kart_hantu.glb",
     chassisHex: 0x4c1d95,
     noseHex: 0xc084fc,
-    scarfHex: 0xa855f7,
     flameHex: 0xc26bff,
     boostHex: 0xc26bff,
-    shellTone: "spectral",
-    skinTone: "ghost",
     scale: 0.98,
     mass: 0.94,
     translucentGhost: true,
-    stat: { topMul: 0.96, accelMul: 1.06, turnMul: 1.15, chargeMul: 1.28, wallMul: 1.28, spinMul: 1.20 },
+    stat: { topMul: 0.97, accelMul: 1.04, turnMul: 1.09, chargeMul: 1.16, wallMul: 1.16, spinMul: 1.12 },
     bars: { SPD: 2, ACC: 4, DRF: 5 },
   },
   {
     id: "gesit",
-    name: "Gesit",
+    name: "Baja Gesit",
     icon: "⚡",
-    tagline: "Dune Buggy · Akselerasi paling galak",
+    tagline: "Dune Buggy ber-rollcage · Tarikan start paling galak",
+    shortTrait: "Aksel Galak",
     modelFile: "models/kart_gesit.glb",
     chassisHex: 0x1d4ed8,
     noseHex: 0xfb923c,
-    scarfHex: 0xf97316,
     flameHex: 0xfacc15,
     boostHex: 0xfde047,
-    shellTone: "coastal",
-    skinTone: "sandy",
     scale: 1.03,
-    mass: 1.08,
-    stat: { topMul: 0.99, accelMul: 1.14, turnMul: 0.98, chargeMul: 1.02, wallMul: 0.75, spinMul: 0.80 },
+    mass: 1.06,
+    stat: { topMul: 0.99, accelMul: 1.08, turnMul: 0.98, chargeMul: 1.02, wallMul: 0.80, spinMul: 0.86 },
     bars: { SPD: 3, ACC: 5, DRF: 3 },
+  },
+  {
+    id: "naga",
+    name: "Naga Emas V8",
+    icon: "🐉",
+    tagline: "Hyper-kart V8 Supercharger obsidian & emas 24K · Top speed brutal",
+    shortTrait: "★ Hyper V8",
+    modelFile: "models/kart_naga.glb",
+    chassisHex: 0x181b22,
+    noseHex: 0xf5b82e,
+    flameHex: 0xff9e00,
+    boostHex: 0xfbbf24,
+    scale: 1.04,
+    mass: 1.08,
+    special: true,
+    specialBadge: "★ SPECIAL · V8 SUPERCHARGED",
+    stat: { topMul: 1.06, accelMul: 1.03, turnMul: 1.00, chargeMul: 1.06, wallMul: 0.84, spinMul: 0.88 },
+    bars: { SPD: 5, ACC: 4, DRF: 3 },
+  },
+  {
+    id: "roket",
+    name: "Nova Jet X",
+    icon: "🛸",
+    tagline: "Hyper-kart Twin Turbojet aerospace · Akselerasi kilat & drift tajam",
+    shortTrait: "★ Twin Jet",
+    modelFile: "models/kart_roket.glb",
+    chassisHex: 0xdbe6f4,
+    noseHex: 0x1d4ed8,
+    flameHex: 0x00e5ff,
+    boostHex: 0x22d3ee,
+    scale: 1.02,
+    mass: 0.94,
+    special: true,
+    specialBadge: "★ SPECIAL · TWIN TURBOJET",
+    stat: { topMul: 1.02, accelMul: 1.08, turnMul: 1.08, chargeMul: 1.14, wallMul: 0.94, spinMul: 0.92 },
+    bars: { SPD: 4, ACC: 5, DRF: 5 },
   },
 ];
 
 export function getCharacterById(id: string): CharacterDef {
   return BEKICOT_CHARACTERS.find((c) => c.id === id) || BEKICOT_CHARACTERS[0];
+}
+
+export function getVehicleById(id: string): VehicleDef {
+  return BEKICOT_VEHICLES.find((v) => v.id === id) || BEKICOT_VEHICLES[0];
+}
+
+export function combineKartStats(char: CharacterDef, vehicle: VehicleDef): CombinedKartSpec {
+  const blendBar = (a: number, b: number) => Math.max(1, Math.min(5, (a + b) * 0.5));
+  return {
+    stat: {
+      topMul: char.stat.topMul * vehicle.stat.topMul,
+      accelMul: char.stat.accelMul * vehicle.stat.accelMul,
+      turnMul: char.stat.turnMul * vehicle.stat.turnMul,
+      chargeMul: char.stat.chargeMul * vehicle.stat.chargeMul,
+      wallMul: char.stat.wallMul * vehicle.stat.wallMul,
+      spinMul: char.stat.spinMul * vehicle.stat.spinMul,
+    },
+    mass: (char.mass + vehicle.mass) * 0.5,
+    scale: vehicle.scale,
+    bars: {
+      SPD: blendBar(char.bars.SPD, vehicle.bars.SPD),
+      ACC: blendBar(char.bars.ACC, vehicle.bars.ACC),
+      DRF: blendBar(char.bars.DRF, vehicle.bars.DRF),
+    },
+  };
 }
 
 export interface DifficultyConfig {
@@ -385,9 +616,9 @@ export interface AIProfile {
 
 export const AI_PROFILES: Record<string, AIProfile> = {
   turbo: { aggr: 0.85, def: 0.75, itemWait: 0.75, err: 0.020, driftTarget: 1.60 },
-  besi: { aggr: 1.05, def: 0.55, itemWait: 0.80, err: 0.028, driftTarget: 1.55 },
-  hantu: { aggr: 0.72, def: 1.00, itemWait: 0.65, err: 0.012, driftTarget: 2.38 },
-  gesit: { aggr: 0.96, def: 0.65, itemWait: 0.70, err: 0.025, driftTarget: 1.55 },
+  karang: { aggr: 1.08, def: 0.58, itemWait: 0.80, err: 0.028, driftTarget: 1.55 },
+  kiko: { aggr: 0.72, def: 1.00, itemWait: 0.65, err: 0.012, driftTarget: 2.38 },
+  luna: { aggr: 0.96, def: 0.65, itemWait: 0.68, err: 0.024, driftTarget: 1.58 },
 };
 
 export interface PhysicsTuning {
@@ -444,6 +675,7 @@ export const ITEM_META: Record<ItemType, { icon: string; name: string; color: st
 
 export interface SaveData {
   charId: CharacterId;
+  vehicleId: VehicleId;
   trackId: TrackId;
   mode: GameModeId;
   diff: DifficultyId;
@@ -457,10 +689,19 @@ export interface SaveData {
 }
 
 const SAVE_KEY = "crash_bekicot_rogue_prod_v2";
+const VALID_CHAR_IDS: CharacterId[] = ["turbo", "karang", "kiko", "luna"];
+const VALID_VEHICLE_IDS: VehicleId[] = ["turbo", "besi", "hantu", "gesit", "naga", "roket"];
+const LEGACY_CHAR_MAP: Record<string, CharacterId> = {
+  turbo: "turbo",
+  besi: "karang",
+  hantu: "kiko",
+  gesit: "luna",
+};
 
 function defaultSave(): SaveData {
   return {
     charId: "turbo",
+    vehicleId: "turbo",
     trackId: "pantai",
     mode: "arcade",
     diff: "normal",
@@ -482,8 +723,17 @@ export const BekicotSave = {
       const raw = window.localStorage.getItem(SAVE_KEY);
       if (!raw) return def;
       const p = JSON.parse(raw);
+      const rawChar = typeof p.charId === "string" ? p.charId : "";
+      const rawVeh = typeof p.vehicleId === "string" ? p.vehicleId : "";
+      const charId: CharacterId = VALID_CHAR_IDS.includes(rawChar as CharacterId)
+        ? (rawChar as CharacterId)
+        : (LEGACY_CHAR_MAP[rawChar] || def.charId);
+      const vehicleId: VehicleId = VALID_VEHICLE_IDS.includes(rawVeh as VehicleId)
+        ? (rawVeh as VehicleId)
+        : (VALID_VEHICLE_IDS.includes(rawChar as VehicleId) ? (rawChar as VehicleId) : def.vehicleId);
       return {
-        charId: (["turbo", "besi", "hantu", "gesit"].includes(p.charId) ? p.charId : def.charId) as CharacterId,
+        charId,
+        vehicleId,
         trackId: (TRACK_LIST.some((t) => t.id === p.trackId) ? p.trackId : def.trackId) as TrackId,
         mode: (p.mode === "cup" ? "cup" : "arcade") as GameModeId,
         diff: (["easy", "normal", "hard"].includes(p.diff) ? p.diff : def.diff) as DifficultyId,

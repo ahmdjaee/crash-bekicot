@@ -10,10 +10,12 @@ const res = await esbuild.build({
   stdin: {
     contents: `
       export * from "./Assets/Scripts/BekicotConfig.ts";
+      export * from "./Assets/Scripts/BekicotGamepad.ts";
       export * from "./Assets/Scripts/TrackSpline.ts";
       export * from "./Assets/Scripts/BekicotKartPhysics.ts";
       export { computeAIInput } from "./Assets/Components/BekicotRivalAI.re.ts";
       export { default as BekicotItemSystem } from "./Assets/Components/BekicotItemSystem.re.ts";
+      export { default as BekicotKartController } from "./Assets/Components/BekicotKartController.re.ts";
     `,
     resolveDir: ROOT,
     loader: "ts",
@@ -34,6 +36,7 @@ const res = await esbuild.build({
             const noop = () => () => {};
             export const props = new Proxy({}, { get: () => noop });
             export const Runtime = { deltaTime: 1/60, scene: null, camera: null };
+            export const Input = { keyboard: { getKeyPressed: () => false, getKeyDown: () => false } };
             export const isDev = () => false;
             export const getStaticPath = (p) => p;
           `,
@@ -67,8 +70,10 @@ for (const trackDef of sim.TRACK_LIST) {
 
   for (const diffId of ["easy", "normal", "hard"]) {
     const diffCfg = sim.DIFFICULTIES[diffId];
+    // Test cross-paired Character x Vehicle combinations across all 4 unique characters & 6 vehicles (incl. 2 Special)!
     const racers = sim.BEKICOT_CHARACTERS.map((char, idx) => {
-      const k = sim.createKartState(char.id, idx === 0, char, new THREE.Group());
+      const veh = sim.BEKICOT_VEHICLES[(idx + 2) % sim.BEKICOT_VEHICLES.length];
+      const k = sim.createKartState(char.id, idx === 0, char, new THREE.Group(), veh);
       sim.placeKartOnGrid(k, track, idx);
       k.seed = 0.2 + idx * 0.2;
       k.aiLane = (idx - 1.5) * 2.0;
@@ -139,6 +144,41 @@ if (totalWaterTriggers === 0) throw new Error("Expected Ngarai Tirta water cross
 if (totalTunnelTriggers === 0) throw new Error("Expected Ngarai Tirta tunnels to trigger during simulation!");
 if (totalBridgeTriggers === 0) throw new Error("Expected Ngarai Tirta bridges to trigger during simulation!");
 console.log(`\nALL ${sim.TRACK_LIST.length * 3} RACES PASSED 100%! (ice=${totalIceTriggers}, water=${totalWaterTriggers}, tunnel=${totalTunnelTriggers}, bridge=${totalBridgeTriggers})`);
+
+// --- DECOUPLED 4 CHARACTERS x 6 VEHICLES (24 COMBINATIONS, INCL. 2 SPECIAL) VERIFICATION ---
+console.log("\n=== 4 CHARACTERS x 6 VEHICLES DECOUPLED VERIFICATION ===");
+{
+  if (sim.BEKICOT_CHARACTERS.length !== 4) throw new Error(`Expected 4 unique characters, got ${sim.BEKICOT_CHARACTERS.length}`);
+  if (sim.BEKICOT_VEHICLES.length !== 6) throw new Error(`Expected 6 vehicles (4 standard + 2 special), got ${sim.BEKICOT_VEHICLES.length}`);
+  const specialCount = sim.BEKICOT_VEHICLES.filter((v) => v.special).length;
+  if (specialCount !== 2) throw new Error(`Expected 2 special vehicles, got ${specialCount}`);
+  let combos = 0;
+  const moods = ["select", "startBoost", "boost", "trick", "taunt", "hit", "win", "lose"];
+  const animStyles = new Set();
+  for (const ch of sim.BEKICOT_CHARACTERS) {
+    animStyles.add(ch.personality.animStyle);
+    for (const m of moods) {
+      const bark = sim.pickCharacterBark(ch, m);
+      if (!bark || bark.length < 3) throw new Error(`Missing bark for ${ch.id}/${m}`);
+    }
+    const testK = sim.createKartState(ch.id, true, ch, new THREE.Group());
+    sim.triggerKartEmote(testK, "select", 1.15);
+    sim.animateIdleDriver(testK, 1.5, 0, DT);
+    for (const vh of sim.BEKICOT_VEHICLES) {
+      const combo = sim.combineKartStats(ch, vh);
+      if (!(combo.stat.topMul > 0.85 && combo.stat.topMul < 1.15 && combo.mass > 0.7 && combo.scale > 0.85)) {
+        throw new Error(`Invalid combined stats for ${ch.id}+${vh.id}: ${JSON.stringify(combo)}`);
+      }
+      const k = sim.createKartState(`${ch.id}_${vh.id}`, true, ch, new THREE.Group(), vh);
+      if (k.char.id !== ch.id || k.vehicle.id !== vh.id) {
+        throw new Error(`Decoupled KartState mismatch for ${ch.id}+${vh.id}`);
+      }
+      combos++;
+    }
+  }
+  if (animStyles.size !== 4) throw new Error(`Expected 4 unique animStyles, got ${animStyles.size}`);
+  console.log(`ALL ${combos} (4x6) CHARACTER x VEHICLE COMBINATIONS (2 SPECIAL) & 4 CTR PERSONALITIES VERIFIED!`);
+}
 
 // --- ITEM SYSTEM (7 ITEMS) & BIOME HAZARDS (5 TRACKS) HEADLESS VERIFICATION ---
 console.log("\n=== 7-ITEM ARSENAL & 5-BIOME HAZARD VERIFICATION ===");
@@ -240,3 +280,104 @@ for (const td of sim.TRACK_LIST) {
 }
 itemSys.onRemoved();
 console.log(`ALL 7 ITEMS VERIFIED & BIOME HAZARDS CLEANLY DISABLED! (${JSON.stringify(metrics)})`);
+
+// --- GAMEPAD / CONTROLLER SUPPORT VERIFICATION (Standard Xbox 360 + Linux Raw xpad + PlayStation + Analog Physics) ---
+console.log("\n=== GAMEPAD / CONTROLLER VERIFICATION ===");
+{
+  const makeBtn = (pressed = false, value = pressed ? 1 : 0) => ({ pressed, touched: pressed || value > 0, value });
+  const makeStdPad = (overrides = {}) => {
+    const buttons = Array.from({ length: 17 }, () => makeBtn(false, 0));
+    const axes = [0, 0, 0, 0];
+    return {
+      id: "Microsoft X-Box 360 pad (STANDARD GAMEPAD Vendor: 045e Product: 028e)",
+      index: 0,
+      connected: true,
+      mapping: "standard",
+      timestamp: 100,
+      buttons,
+      axes,
+      ...overrides,
+    };
+  };
+
+  let connEvents = [];
+  const gm = new sim.BekicotGamepadManager((ev) => connEvents.push(ev));
+
+  // 1. Standard Xbox 360 mapping: deadzone, analog steer curve, analog RT trigger, LB/RB drift, X edge item, Y rearView
+  const pad = makeStdPad();
+  pad.axes[0] = 0.08; // inside deadzone (0.14) -> must be 0
+  let snap = gm.update(DT, pad);
+  if (!snap.connected || snap.family !== "xbox" || snap.displayName !== "Xbox 360 Controller") {
+    throw new Error(`Xbox 360 detection failed: ${JSON.stringify({ connected: snap.connected, family: snap.family, displayName: snap.displayName })}`);
+  }
+  if (snap.steer !== 0 || snap.gas || snap.brake) throw new Error("Deadzone/idle state leaked non-zero input!");
+
+  pad.axes[0] = 0.6;
+  pad.buttons[7] = makeBtn(false, 0.55); // half RT analog throttle
+  pad.buttons[4] = makeBtn(true, 1); // LB drift
+  pad.buttons[2] = makeBtn(true, 1); // X item pressed (rising edge)
+  pad.buttons[3] = makeBtn(true, 1); // Y rearView
+  snap = gm.update(DT, pad);
+  if (!(snap.steer > 0.35 && snap.steer < 0.7 && snap.analogSteer)) throw new Error(`Analog steer curve unexpected: ${snap.steer}`);
+  if (!(snap.gas && snap.throttle > 0.45 && snap.throttle < 0.6)) throw new Error(`Analog RT throttle unexpected: ${snap.throttle}`);
+  if (!snap.drift || !snap.useItemDown || !snap.rearView) throw new Error("Standard button mapping failed!");
+
+  // Next frame with X still held -> useItemDown MUST be false (edge-triggered!)
+  snap = gm.update(DT, pad);
+  if (snap.useItemDown) throw new Error("Item button must be edge-triggered, not repeated while held!");
+
+  // 2. KartController input merger + Analog physics check
+  const ctrl = new sim.BekicotKartController();
+  const merged = ctrl.readPlayerInput(undefined, snap);
+  if (!merged.input.gas || !merged.input.drift || !merged.rearView || !(merged.input.steer > 0.35)) {
+    throw new Error(`BekicotKartController merge failed: ${JSON.stringify(merged)}`);
+  }
+  const testKart = sim.createKartState("gp_test", true, sim.BEKICOT_CHARACTERS[0], new THREE.Group());
+  sim.placeKartOnGrid(testKart, pantaiTrack, 0);
+  for (let i = 0; i < 60; i++) {
+    sim.stepKartPhysics(testKart, pantaiTrack, { steer: 0.45, gas: true, brake: false, drift: false, throttle: 0.5, analogSteer: true }, tuning, DT, i * DT);
+  }
+  if (!(testKart.speed > 10 && testKart.speed < tuning.topSpeed * 0.85)) {
+    throw new Error(`Analog half-throttle physics out of expected range: speed=${testKart.speed}`);
+  }
+
+  // 3. Linux raw non-standard xpad mapping (8 axes, 11 buttons — matches connected /dev/input/js0!)
+  const rawPad = {
+    id: "Microsoft X-Box 360 pad",
+    index: 1,
+    connected: true,
+    mapping: "",
+    timestamp: 200,
+    buttons: Array.from({ length: 11 }, () => makeBtn(false, 0)),
+    axes: [0, 0, 0, 0, 0, 0, 0, 0], // Untouched Linux xpad triggers start at 0.0!
+  };
+  const gmRaw = new sim.BekicotGamepadManager();
+  snap = gmRaw.update(DT, rawPad);
+  if (snap.gas || snap.brake) throw new Error("Untouched Linux raw trigger (0.0) falsely activated gas/brake!");
+
+  // Once Linux reports -1.0 rest, calibrate and verify full trigger range + hat D-Pad + Start(7)/Back(6)
+  rawPad.axes[2] = -1.0;
+  rawPad.axes[5] = -1.0;
+  gmRaw.update(DT, rawPad);
+  rawPad.axes[5] = 1.0; // full RT
+  rawPad.axes[6] = -1.0; // D-Pad Left
+  rawPad.buttons[7] = makeBtn(true, 1); // Start
+  snap = gmRaw.update(DT, rawPad);
+  if (!(snap.gas && snap.throttle > 0.95 && snap.steer === -1 && !snap.analogSteer && snap.pauseDown)) {
+    throw new Error(`Linux raw xpad mapping failed: ${JSON.stringify({ gas: snap.gas, throttle: snap.throttle, steer: snap.steer, pauseDown: snap.pauseDown })}`);
+  }
+
+  // 4. PlayStation family detection & labels + disconnect event
+  const psPad = makeStdPad({ id: "DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)" });
+  snap = gm.update(DT, psPad);
+  if (snap.family !== "playstation" || snap.labels.confirm !== "✕" || snap.labels.drift !== "L1 / R1") {
+    throw new Error(`PlayStation family/labels failed: ${JSON.stringify(snap.labels)}`);
+  }
+  gm.update(DT, null);
+  if (gm.state.connected || connEvents[connEvents.length - 1]?.connected !== false) {
+    throw new Error("Gamepad disconnect callback did not fire!");
+  }
+  gm.dispose();
+  gmRaw.dispose();
+  console.log(`GAMEPAD VERIFIED! (Xbox 360 standard + Linux raw xpad + DualSense + analog physics + disconnect)`);
+}

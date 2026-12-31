@@ -1204,32 +1204,14 @@ def generate_kart(spec):
         "headlight": make_mat("HeadlightMat", (1.0, 0.99, 0.94), roughness=0.08, emission=(1.0, 0.96, 0.82), emission_strength=2.2),
         "taillight": make_mat("TaillightMat", (0.94, 0.10, 0.10), roughness=0.16, emission=(0.96, 0.12, 0.12), emission_strength=1.9),
         "flame": make_mat("FlameMat", spec["flame"], roughness=0.2, emission=spec["flame"], emission_strength=3.0, alpha=0.88),
-
-        # Clean Pixar Bekicot Character Materials (ZERO mud!)
-        "skin": make_mat("BekicotSkinMat", spec["skin"], roughness=0.46, sheen=0.28, coat=0.12, coat_rough=0.35),
-        "skin_cheek": make_mat("BekicotCheekMat", spec["cheek"], roughness=0.48, sheen=0.25),
-        "helmet_main": make_mat("HelmetMainMat", spec["helmet"], metallic=0.24 if is_iron else 0.06, roughness=0.18, coat=0.90, coat_rough=0.10),
-        "helmet_stripe": make_mat("HelmetStripeMat", spec["helmet_stripe"], roughness=0.18, coat=0.88, coat_rough=0.10),
-        "white_gloss": make_mat("WhiteGlossMat", (0.97, 0.98, 0.99), roughness=0.16, coat=0.85, coat_rough=0.10),
-        "white_glove": make_mat("WhiteGloveMat", (0.96, 0.97, 0.98), roughness=0.52, sheen=0.35),
-        "cuff_gold": make_mat("CuffGoldMat", spec["cuff"], roughness=0.48, sheen=0.25),
-        "leather_dark": make_mat("LeatherDarkMat", (0.22, 0.14, 0.10), roughness=0.56),
-        "eyeball": make_mat("EyeballMat", (1, 1, 1), roughness=0.06, coat=1.0, coat_rough=0.04,
-                            tex_path=os.path.join(TEX_DIR, "eyeball.png")),
-        "badge": make_mat("BadgeMat", (1, 1, 1), roughness=0.38,
-                          tex_path=os.path.join(TEX_DIR, f"badge_{key}.png")),
-        "shell": make_mat("ShellMat", (1, 1, 1), metallic=0.36 if is_iron else 0.05, roughness=0.24, coat=0.82, coat_rough=0.12,
-                          emission=spec["helmet"] if is_ghost else None,
-                          emission_strength=0.18 if is_ghost else 0.0,
-                          alpha=0.92 if is_ghost else 1.0,
-                          tex_path=os.path.join(TEX_DIR, f"shell_{key}.png")),
     }
 
     root = make_empty(spec["root_name"])
     body_pivot = make_empty("KartBodyPivot", parent=root)
 
-    wheel_center = build_aaa_hard_surface_kart(body_pivot, mats, spec)
-    build_pixar_bekicot_driver(body_pivot, mats, spec, wheel_center)
+    build_aaa_hard_surface_kart(body_pivot, mats, spec)
+    # Explicit driver mount point so any standalone character GLB seats cleanly in this chassis!
+    make_empty("DriverSeatMount", parent=body_pivot, loc=(0.0, -0.02, 0.50))
 
     chunky = arch in ("buggy", "ironclad")
     rf = 0.43 if chunky else 0.40
@@ -1249,37 +1231,26 @@ def generate_kart(spec):
     wheel_rr = build_aaa_wheel("WheelRR", rr, wr, mats, root, is_front=False, chunky=chunky)
     wheel_rr.location = (1.22, -1.04, rr)
 
-    # Ultra-low-draw-call vertex-color batching inside each articulated pivot (56 -> ~19 meshes per kart, ZERO visual change!)
+    # Ultra-low-draw-call vertex-color batching inside each articulated pivot (ZERO visual change!)
     vcol_gloss = make_vcol_mat("VColGlossMat", metallic=0.18, roughness=0.20)
     vcol_metal = make_vcol_mat("VColMetalMat", metallic=0.72, roughness=0.24)
     vcol_matte = make_vcol_mat("VColMatteMat", metallic=0.05, roughness=0.50)
 
-    is_gloss = lambda o, m: m.name in ("KartChassisMat", "KartAccentMat", "CaliperMat", "HelmetMainMat", "HelmetStripeMat", "WhiteGlossMat")
+    is_gloss = lambda o, m: m.name in ("KartChassisMat", "KartAccentMat", "CaliperMat")
     is_metal = lambda o, m: m.name in ("ChromeMat", "SilverMat", "RimMat")
     is_matte = lambda o, m: not is_gloss(o, m) and not is_metal(o, m)
 
-    # Body pivot: 14 -> 5 meshes (glossy bodywork, metallic engine/exhaust/rims, matte carbon/frame, nose livery, lights!)
-    join_solid_children_vcol(body_pivot, vcol_gloss, "KartChassis_Gloss", skip_names=("ExhaustFlameL", "ExhaustFlameR", "BekicotDriver", "SteerWheelTilt"), direct_only=True, predicate=is_gloss)
-    join_solid_children_vcol(body_pivot, vcol_metal, "KartBody_Metal", skip_names=("ExhaustFlameL", "ExhaustFlameR", "BekicotDriver", "SteerWheelTilt"), direct_only=True, predicate=is_metal)
-    join_solid_children_vcol(body_pivot, vcol_matte, "KartBody_CarbonFrame", skip_names=("ExhaustFlameL", "ExhaustFlameR", "BekicotDriver", "SteerWheelTilt"), direct_only=True, predicate=is_matte)
-    join_children_by_material(body_pivot, skip_names=("ExhaustFlameL", "ExhaustFlameR", "BekicotDriver", "SteerWheelTilt"), direct_only=True)
+    # Body pivot: glossy bodywork, metallic engine/exhaust/rims, matte carbon/frame, nose livery, lights!
+    skip_body = ("ExhaustFlameL", "ExhaustFlameR", "DriverSeatMount", "SteerWheelTilt")
+    join_solid_children_vcol(body_pivot, vcol_gloss, "KartChassis_Gloss", skip_names=skip_body, direct_only=True, predicate=is_gloss)
+    join_solid_children_vcol(body_pivot, vcol_metal, "KartBody_Metal", skip_names=skip_body, direct_only=True, predicate=is_metal)
+    join_solid_children_vcol(body_pivot, vcol_matte, "KartBody_CarbonFrame", skip_names=skip_body, direct_only=True, predicate=is_matte)
+    join_children_by_material(body_pivot, skip_names=skip_body, direct_only=True)
 
     # Steering wheel: 3 -> 1 mesh!
     sw_spin = bpy.data.objects.get("SteerWheelSpin")
     if sw_spin:
         join_solid_children_vcol(sw_spin, vcol_matte, "SteerWheel_Merged", direct_only=True)
-
-    # Torso pivot: 6 -> 2 meshes (jacket/arms/cuffs/gloves/zipper + #7 badge!)
-    torso_piv = bpy.data.objects.get("BekicotTorsoPivot")
-    if torso_piv:
-        join_solid_children_vcol(torso_piv, vcol_gloss, "BekicotTorso_Jacket", skip_names=("SnailHeadRig",), direct_only=True, predicate=lambda o, m: m.name in ("HelmetMainMat", "WhiteGlossMat", "SilverMat"))
-        join_solid_children_vcol(torso_piv, vcol_matte, "BekicotTorso_Gloves", skip_names=("SnailHeadRig",), direct_only=True, predicate=lambda o, m: m.name in ("WhiteGloveMat", "CuffGoldMat"))
-
-    # Head rig pivot: 7 -> 2 meshes (glossy helmet/visor/stripes/rivets + matte face/cheeks/smile/trim!)
-    head_piv = bpy.data.objects.get("SnailHeadRig")
-    if head_piv:
-        join_solid_children_vcol(head_piv, vcol_gloss, "BekicotHelmet_Gloss", skip_names=("EyeStalkL", "EyeStalkR"), direct_only=True, predicate=lambda o, m: m.name in ("HelmetMainMat", "HelmetStripeMat", "WhiteGlossMat", "ChromeMat"))
-        join_solid_children_vcol(head_piv, vcol_matte, "BekicotHead_Face", skip_names=("EyeStalkL", "EyeStalkR"), direct_only=True, predicate=lambda o, m: m.name in ("BekicotSkinMat", "BekicotCheekMat", "LeatherDarkMat"))
 
     # Wheels: 5 -> 2 meshes each (TireMesh + single merged RimMesh)!
     for w_obj in (w_fl, w_fr, wheel_rl, wheel_rr):
@@ -1295,7 +1266,7 @@ def generate_kart(spec):
         export_normals=True,
         export_materials="EXPORT",
     )
-    print(f"Exported OPTIMIZED PIXAR+AAA {spec['file']}.glb ({os.path.getsize(out_path)/1024:.1f} KB)", flush=True)
+    print(f"Exported DRIVERLESS AAA VEHICLE {spec['file']}.glb ({os.path.getsize(out_path)/1024:.1f} KB)", flush=True)
 
 
 KARTS = [

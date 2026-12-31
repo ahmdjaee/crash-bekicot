@@ -2001,34 +2001,22 @@ export function buildCanyonSetPiecesAndScenery(ctx: SetPieceBuildContext): SetPi
       root.add(mill);
     }
 
-    // Lush Tropical Palms & Broadleaf Canyon Trees framing banks & cliffs
-    const barkPack = assets.pbr.get("bark");
-    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.45, 0.82, 10.5, 8));
-    const trunkMat = trackMat(new THREE.MeshStandardMaterial({
-      color: 0x5c4028,
-      map: barkPack?.color || null,
-      normalMap: barkPack?.normal || null,
-      roughness: 0.92,
-    }));
-    const canopyGeo = trackGeo(new THREE.IcosahedronGeometry(3.8, 1));
-    const canopyMat1 = trackMat(new THREE.MeshStandardMaterial({ color: 0x267035, roughness: 0.78 }));
-    const canopyMat2 = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b8e3e, roughness: 0.74 }));
-
+    // Lush Semi-Realistic Blender Tropical Palms & Broadleaf Rainforest Trees framing banks & cliffs!
     const placed: [number, number][] = [];
     let guard = 0;
     while (placed.length < 62 && guard++ < 1100) {
       const ti = Math.floor(rng() * N);
       if (track.inBridge(ti) || track.inTunnel(ti)) continue;
       const side = rng() < 0.5 ? -1 : 1;
-      const dist = HALF + 10 + rng() * 68;
+      const dist = HALF + 10.5 + rng() * 68;
       const x = track.pts[ti].x + track.normals[ti].x * side * dist + (rng() - 0.5) * 14;
       const z = track.pts[ti].z + track.normals[ti].z * side * dist + (rng() - 0.5) * 14;
-      if (track.trackDistY(x, z)[0] < HALF + 9.0) continue;
+      if (track.trackDistY(x, z)[0] < HALF + 9.5) continue;
       if (placed.some((p) => Math.hypot(p[0] - x, p[1] - z) < 12.5)) continue;
       const gy = track.groundHeightAt(x, z);
       if (gy < 1.35) continue;
 
-      if (rng() < 0.45) {
+      if (rng() < 0.46) {
         const palm = assets.cloneModel("prop_palm_tree");
         if (palm) {
           enhancePropPBR(palm);
@@ -2039,26 +2027,14 @@ export function buildCanyonSetPiecesAndScenery(ctx: SetPieceBuildContext): SetPi
           placed.push([x, z]);
         }
       } else {
-        const tree = new THREE.Group();
-        const sc = 0.95 + rng() * 0.75;
-        tree.position.set(x, gy - 0.3, z);
-        tree.scale.setScalar(sc);
-        tree.rotation.y = rng() * Math.PI * 2;
-        const tr = new THREE.Mesh(trunkGeo, trunkMat);
-        tr.position.y = 5.2;
-        tree.add(tr);
-        for (const [cx, cy, cz, cr, cm] of [
-          [0, 10.6, 0, 1.15, canopyMat1],
-          [-2.1, 9.4, 1.2, 0.82, canopyMat2],
-          [2.2, 9.2, -1.1, 0.84, canopyMat2],
-        ] as [number, number, number, number, THREE.Material][]) {
-          const lf = new THREE.Mesh(canopyGeo, cm);
-          lf.position.set(cx, cy, cz);
-          lf.scale.set(cr * 1.22, cr * 0.72, cr * 1.12);
-          tree.add(lf);
+        const tree = assets.cloneModel("prop_rainforest_tree");
+        if (tree) {
+          tree.position.set(x, gy - 0.28, z);
+          tree.scale.setScalar(0.92 + rng() * 0.65);
+          tree.rotation.y = rng() * Math.PI * 2;
+          root.add(tree);
+          placed.push([x, z]);
         }
-        root.add(tree);
-        placed.push([x, z]);
       }
     }
 

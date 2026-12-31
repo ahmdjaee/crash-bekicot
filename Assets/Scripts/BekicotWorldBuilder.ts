@@ -798,11 +798,15 @@ export function buildTrackWorld(
       addGroundDisc(lx, lz, lr, lagMat, 0.07);
     }
 
-    // 2. Blender Tanjung Mercusuar on sandy headland mound
+    // 2. Blender Tanjung Mercusuar seated solidly on sandy headland mound (zero floating gap!)
     const l = at(0.32, 1, HALF + 32);
     const mound = new THREE.Mesh(
       trackGeo(new THREE.SphereGeometry(1, 18, 12)),
-      trackMat(new THREE.MeshStandardMaterial({ color: 0xd9c286, roughness: 0.9 }))
+      trackMat(new THREE.MeshStandardMaterial({
+        color: 0xd9c286,
+        normalMap: assets.pbr.get("ground")?.normal || null,
+        roughness: 0.9,
+      }))
     );
     mound.scale.set(16, 5.2, 16);
     mound.position.set(l.x, track.groundHeightAt(l.x, l.z) - 0.5, l.z);
@@ -811,7 +815,7 @@ export function buildTrackWorld(
     const lh = assets.cloneModel("prop_lighthouse");
     if (lh) {
       enhancePropPBR(lh);
-      lh.position.set(l.x, track.groundHeightAt(l.x, l.z) + 3.8, l.z);
+      lh.position.set(l.x, track.groundHeightAt(l.x, l.z) + 3.4, l.z);
       root.add(lh);
     }
 
@@ -891,107 +895,112 @@ export function buildTrackWorld(
       root.add(m);
     }
   } else if (def.id === "hutan") {
-    // Rimba Jamur: Rainforest Lagoons + 32 Giant Glowing Blender Mushrooms + Lush Palms
+    // Rimba Jamur: Rainforest Lagoons + 32 Semi-Realistic Blender Giant Mushrooms + 30 Blender Broadleaf Rainforest Trees!
+    // Single unified `placed` collision array guarantees ZERO mushroom-tree overlaps (AGENTS.md Rule 3)!
     const riverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2e8c7a, roughness: 0.12, metalness: 0.16 }));
     const mudMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4f3d28, roughness: 0.85 }));
-    for (const [lx, lz, lr] of [[52, -25, 15], [-45, 72, 14], [145, 0, 16], [-138, -20, 16]]) {
+    const lagoons: [number, number, number][] = [[52, -25, 15], [-45, 72, 14], [145, 0, 16], [-138, -20, 16]];
+    for (const [lx, lz, lr] of lagoons) {
       addGroundDisc(lx, lz, lr + 3.0, mudMat, 0.03);
       addGroundDisc(lx, lz, lr, riverMat, 0.07);
     }
+    const inLagoon = (x: number, z: number) => lagoons.some(([lx, lz, lr]) => Math.hypot(x - lx, z - lz) < lr + 5.0);
     const placed: [number, number][] = [];
     let g1 = 0;
-    while (placed.length < 34 && g1++ < 700) {
-      const ti = Math.floor(rng() * N), side = rng() < 0.5 ? -1 : 1, dist = HALF + 8.5 + rng() * 52;
-      const x = track.pts[ti].x + track.normals[ti].x * side * dist + (rng() - 0.5) * 12;
-      const z = track.pts[ti].z + track.normals[ti].z * side * dist + (rng() - 0.5) * 12;
-      if (track.trackDistY(x, z)[0] < HALF + 7.5) continue;
-      if (placed.some((p) => Math.hypot(p[0] - x, p[1] - z) < 11)) continue;
+    while (placed.length < 32 && g1++ < 800) {
+      const ti = Math.floor(rng() * N), side = rng() < 0.5 ? -1 : 1, dist = HALF + 8.8 + rng() * 50;
+      const x = track.pts[ti].x + track.normals[ti].x * side * dist + (rng() - 0.5) * 10;
+      const z = track.pts[ti].z + track.normals[ti].z * side * dist + (rng() - 0.5) * 10;
+      if (track.trackDistY(x, z)[0] < HALF + 8.0 || inLagoon(x, z)) continue;
+      if (placed.some((p) => Math.hypot(p[0] - x, p[1] - z) < 11.5)) continue;
       const mush = assets.cloneModel("prop_mushroom_giant");
       if (mush) {
-        mush.position.set(x, track.groundHeightAt(x, z) - 0.2, z);
-        mush.scale.setScalar(0.75 + rng() * 0.95);
+        mush.position.set(x, track.groundHeightAt(x, z) - 0.15, z);
+        mush.scale.setScalar(0.76 + rng() * 0.88);
         mush.rotation.y = rng() * Math.PI * 2;
         root.add(mush);
         placed.push([x, z]);
       }
     }
-    // Sculpted Broadleaf Rainforest Canopy Trees (distinguishing Rimba Jamur from Pantai!)
-    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.45, 0.82, 10.5, 9));
-    const trunkMat = trackMat(new THREE.MeshStandardMaterial({
-      color: 0x5c4028,
-      map: barkPack?.color || null,
-      normalMap: barkPack?.normal || null,
-      roughness: 0.92,
-    }));
-    const canopyGeo = trackGeo(new THREE.IcosahedronGeometry(3.8, 1));
-    const canopyMat1 = trackMat(new THREE.MeshStandardMaterial({ color: 0x226630, roughness: 0.78 }));
-    const canopyMat2 = trackMat(new THREE.MeshStandardMaterial({ color: 0x308238, roughness: 0.74 }));
-    for (let k = 0; k < 28; k++) {
+    // Semi-Realistic Blender Broadleaf Rainforest Canopy Trees (replaces cartoon Icosahedron balls!)
+    let treeCount = 0;
+    let gTree = 0;
+    while (treeCount < 30 && gTree++ < 900) {
       const ti = Math.floor(rng() * N), side = rng() < 0.5 ? -1 : 1, dist = HALF + 13 + rng() * 58;
-      const x = track.pts[ti].x + track.normals[ti].x * side * dist;
-      const z = track.pts[ti].z + track.normals[ti].z * side * dist;
-      if (track.trackDistY(x, z)[0] < HALF + 9.5) continue;
-      const tree = new THREE.Group();
-      const sc = 0.9 + rng() * 0.7;
-      tree.position.set(x, track.groundHeightAt(x, z) - 0.3, z);
-      tree.scale.setScalar(sc);
-      tree.rotation.y = rng() * Math.PI * 2;
-      const tr = new THREE.Mesh(trunkGeo, trunkMat);
-      tr.position.y = 5.2;
-      tr.castShadow = true;
-      tree.add(tr);
-      for (const [cx, cy, cz, cr, cm] of [
-        [0, 10.8, 0, 1.15, canopyMat1], [-2.2, 9.6, 1.3, 0.82, canopyMat2],
-        [2.3, 9.4, -1.2, 0.85, canopyMat2], [0.4, 12.2, -0.8, 0.76, canopyMat1],
-      ] as [number, number, number, number, THREE.Material][]) {
-        const lf = new THREE.Mesh(canopyGeo, cm);
-        lf.position.set(cx, cy, cz);
-        lf.scale.set(cr * 1.25, cr * 0.72, cr * 1.15);
-        lf.castShadow = true;
-        tree.add(lf);
+      const x = track.pts[ti].x + track.normals[ti].x * side * dist + (rng() - 0.5) * 12;
+      const z = track.pts[ti].z + track.normals[ti].z * side * dist + (rng() - 0.5) * 12;
+      if (track.trackDistY(x, z)[0] < HALF + 10.5 || inLagoon(x, z)) continue;
+      if (placed.some((p) => Math.hypot(p[0] - x, p[1] - z) < 12.0)) continue;
+      const tree = assets.cloneModel("prop_rainforest_tree");
+      if (tree) {
+        tree.position.set(x, track.groundHeightAt(x, z) - 0.25, z);
+        tree.scale.setScalar(0.95 + rng() * 0.65);
+        tree.rotation.y = rng() * Math.PI * 2;
+        root.add(tree);
+        placed.push([x, z]);
+        treeCount++;
       }
-      root.add(tree);
     }
   } else if (def.id === "kawah") {
-    // Kawah Panas: Glowing Magma Lakes + 2 Blender Obsidian Lava Arches + Volcanic Basalt Spires + Horizon Volcanoes!
-    const rimMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x24151c, roughness: 0.9 }));
-    const lavaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xff4500, emissive: 0xff4500, emissiveIntensity: 2.2, roughness: 0.25 }));
-    const coreMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffb300, emissive: 0xffaa00, emissiveIntensity: 3.0, roughness: 0.2 }));
-    for (const [lx, lz, lr] of [[0, 0, 15], [130, -10, 18], [-130, 25, 16], [25, 108, 16], [-25, -108, 15]]) {
+    // Kawah Panas: Rich Textured Magma Lakes + 2 High-Detail Basalt Lava Arches + Columnar Basalt Spires + Horizon Volcanoes!
+    const rimMat = trackMat(new THREE.MeshStandardMaterial({
+      color: 0x24151c,
+      map: rockPack?.color || null,
+      normalMap: rockPack?.normal || null,
+      roughness: 0.9,
+    }));
+    const lavaTexClone = assets.lavaTex ? trackTex(assets.lavaTex.clone()) : null;
+    if (lavaTexClone) {
+      lavaTexClone.needsUpdate = true;
+      lavaTexClone.repeat.set(3, 3);
+    }
+    const lavaMat = trackMat(new THREE.MeshStandardMaterial({
+      color: 0xc22c00,
+      map: lavaTexClone,
+      emissiveMap: lavaTexClone,
+      emissive: new THREE.Color(0xff4500),
+      emissiveIntensity: lavaTexClone ? 1.35 : 2.0,
+      roughness: 0.30,
+    }));
+    const coreMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffb300, emissive: 0xff9500, emissiveIntensity: 2.2, roughness: 0.24 }));
+    const magmaLakes: [number, number, number][] = [[0, 0, 15], [130, -10, 18], [-130, 25, 16], [25, 108, 16], [-25, -108, 15]];
+    for (const [lx, lz, lr] of magmaLakes) {
       addGroundDisc(lx, lz, lr + 2.5, rimMat, 0.04);
       const p = addGroundDisc(lx, lz, lr, lavaMat, 0.09);
       if (p) lavaPools.push(p);
-      addGroundDisc(lx, lz, lr * 0.48, coreMat, 0.14);
+      addGroundDisc(lx, lz, lr * 0.44, coreMat, 0.14);
     }
-    // 2 Dramatic Obsidian Lava Arches spanning the circuit!
+    const inMagma = (x: number, z: number) => magmaLakes.some(([lx, lz, lr]) => Math.hypot(x - lx, z - lz) < lr + 6.0);
+    // 2 Dramatic Craggy Obsidian Basalt Lava Arches spanning the circuit!
     for (const tArch of [0.24, 0.68]) {
       const idxA = ((Math.floor(tArch * N) % N) + N) % N;
       const pA = track.pts[idxA], tgA = track.tangents[idxA];
       const arch = assets.cloneModel("prop_volcano_arch");
       if (arch) {
-        arch.position.set(pA.x, pA.y, pA.z);
+        arch.position.set(pA.x, pA.y - 0.12, pA.z);
         arch.rotation.y = Math.atan2(tgA.x, tgA.z);
         arch.scale.set(def.width / 22, 1, 1);
         root.add(arch);
       }
     }
-    // Jagged basalt spires & erupting horizon volcanoes
-    const spireGeo = trackGeo(new THREE.ConeGeometry(1.6, 5.5, 6));
-    const spireMat = trackMat(new THREE.MeshStandardMaterial({
-      color: 0x2f1e28, normalMap: rockPack?.normal || null, roughness: 0.88,
-    }));
-    for (let k = 0; k < 48; k++) {
-      const ti = Math.floor(rng() * N), side = rng() < 0.5 ? -1 : 1, dist = HALF + 10 + rng() * 68;
-      const x = track.pts[ti].x + track.normals[ti].x * side * dist;
-      const z = track.pts[ti].z + track.normals[ti].z * side * dist;
-      if (track.trackDistY(x, z)[0] < HALF + 8) continue;
-      const sp = new THREE.Mesh(spireGeo, spireMat);
-      const s = 0.8 + rng() * 1.9;
-      sp.position.set(x, track.groundHeightAt(x, z) + s * 2.2, z);
-      sp.scale.set(s, s * (1.2 + rng() * 1.1), s);
-      sp.rotation.y = rng() * Math.PI;
-      sp.castShadow = true;
-      root.add(sp);
+    // Semi-Realistic Blender Columnar Basalt Spires (replaces cartoon 6-sided ConeGeometry pyramids!)
+    const placedSpires: [number, number][] = [];
+    let gSp = 0;
+    while (placedSpires.length < 38 && gSp++ < 900) {
+      const ti = Math.floor(rng() * N), side = rng() < 0.5 ? -1 : 1, dist = HALF + 11 + rng() * 64;
+      const x = track.pts[ti].x + track.normals[ti].x * side * dist + (rng() - 0.5) * 10;
+      const z = track.pts[ti].z + track.normals[ti].z * side * dist + (rng() - 0.5) * 10;
+      if (track.trackDistY(x, z)[0] < HALF + 9.0 || inMagma(x, z)) continue;
+      if (placedSpires.some((p) => Math.hypot(p[0] - x, p[1] - z) < 11.5)) continue;
+      const sp = assets.cloneModel("prop_basalt_spire");
+      if (sp) {
+        const s = 0.85 + rng() * 1.45;
+        sp.position.set(x, track.groundHeightAt(x, z) - 0.25, z);
+        sp.scale.set(s, s * (0.95 + rng() * 0.55), s);
+        sp.rotation.y = rng() * Math.PI * 2;
+        root.add(sp);
+        placedSpires.push([x, z]);
+      }
     }
     const volcMat = trackMat(new THREE.MeshStandardMaterial({
       vertexColors: true,

@@ -4,18 +4,26 @@
 import {
   ALL_ITEMS,
   BEKICOT_CHARACTERS,
+  BEKICOT_VEHICLES,
+  CharacterDef,
   CharacterId,
+  combineKartStats,
   DIFFICULTIES,
   DifficultyId,
   formatRaceTime,
   GameModeId,
+  getCharacterById,
   getTrackById,
+  getVehicleById,
   ITEM_META,
+  pickCharacterBark,
   QualityId,
   SaveData,
   TRACK_LIST,
   TrackId,
+  VehicleId,
 } from "./BekicotConfig";
+import { GamepadButtonLabels, GamepadSnapshot } from "./BekicotGamepad";
 import { KartState } from "./BekicotKartPhysics";
 import { TrackSplineData } from "./TrackSpline";
 
@@ -36,10 +44,14 @@ export interface CupStandingRow {
   lastGain: number;
 }
 
+export type MenuStep = "home" | "character" | "vehicle" | "track";
+
 export interface UIActions {
   onSelectMode: (mode: GameModeId) => void;
+  onMenuStepChange: (step: MenuStep) => void;
   onSelectTrack: (trackId: TrackId) => void;
   onSelectCharacter: (charId: CharacterId) => void;
+  onSelectVehicle: (vehicleId: VehicleId) => void;
   onSelectDifficulty: (diff: DifficultyId) => void;
   onSelectQuality: (q: QualityId) => void;
   onStartRace: () => void;
@@ -70,7 +82,27 @@ export class BekicotUI {
   private pauseEl!: HTMLDivElement;
   private resultEl!: HTMLDivElement;
   private helpEl!: HTMLDivElement;
+  private settingsEl!: HTMLDivElement;
   private confirmRestartEl!: HTMLDivElement;
+  private stepHomeEl!: HTMLElement;
+  private stepCharEl!: HTMLElement;
+  private stepVehEl!: HTMLElement;
+  private stepTrackEl!: HTMLElement;
+  private stepCrumbsEl!: HTMLElement;
+  private homeLoadoutEl!: HTMLElement;
+  private charSpdEl!: HTMLElement;
+  private charAccEl!: HTMLElement;
+  private charDrfEl!: HTMLElement;
+  private vehHeroIcoEl!: HTMLElement;
+  private vehHeroNameEl!: HTMLElement;
+  private vehHeroTagEl!: HTMLElement;
+  private vehSpecialBadgeEl!: HTMLElement;
+  private vehInfoCardEl!: HTMLElement;
+  private vehDriverChipEl!: HTMLElement;
+  private trackLoadoutChipEl!: HTMLElement;
+  private trackSubtitleEl!: HTMLElement;
+  private vehNextBtnEl!: HTMLButtonElement;
+  private settingsMuteBtnEl!: HTMLButtonElement;
   private confirmRestartMsgEl!: HTMLElement;
   private countdownEl!: HTMLDivElement;
   private lapBannerEl!: HTMLDivElement;
@@ -82,6 +114,17 @@ export class BekicotUI {
   private lightningFlashEl!: HTMLDivElement;
   private boostVignetteEl!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
+  private barkEl!: HTMLDivElement;
+  private barkAvatarEl!: HTMLElement;
+  private barkNameEl!: HTMLElement;
+  private barkTagEl!: HTMLElement;
+  private barkTextEl!: HTMLElement;
+  private personaCardEl!: HTMLElement;
+  private personaIcoEl!: HTMLElement;
+  private personaNameEl!: HTMLElement;
+  private personaStyleEl!: HTMLElement;
+  private personaEpithetEl!: HTMLElement;
+  private personaQuoteEl!: HTMLElement;
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx!: CanvasRenderingContext2D;
 
@@ -97,12 +140,49 @@ export class BekicotUI {
   private boostFillEl!: HTMLElement;
   private boostLabelEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
+  private gpPillEl!: HTMLButtonElement;
+  private menuGpHintEl!: HTMLElement;
+  private controlsHintEl!: HTMLElement;
+  private hudPauseBtnEl!: HTMLButtonElement;
   private menuTrackBadgeEl!: HTMLElement;
   private menuBestEl!: HTMLElement;
   private trackGridWrapEl!: HTMLElement;
   private cupInfoEl!: HTMLElement;
+  private comboTitleEl!: HTMLElement;
+  private comboDescEl!: HTMLElement;
+  private comboSpdEl!: HTMLElement;
+  private comboAccEl!: HTMLElement;
+  private comboDrfEl!: HTMLElement;
   private startBtnEl!: HTMLButtonElement;
   private confettiEl!: HTMLDivElement;
+
+  private inputMode: "keyboard" | "gamepad" = "keyboard";
+  private gpConnected = false;
+  private gpName = "";
+  private gpLabels: GamepadButtonLabels = {
+    confirm: "A",
+    back: "B",
+    item: "X",
+    rear: "Y",
+    gas: "RT / A",
+    brake: "LT / B",
+    drift: "LB / RB",
+    start: "Start",
+    select: "Back",
+    tntDrop: "LT+X",
+  };
+  private currentMode: GameModeId = "arcade";
+  private menuStep: MenuStep = "home";
+  private isCupFinalResult = false;
+  private gpFocusVisible = false;
+  private gpFocusedEl: HTMLElement | null = null;
+  private homeFocusIdx = 0; // 0=arcade, 1=cup, 2=settings, 3=help
+  private trackFocusRow: "track" | "diff" | "start" = "start";
+  private settingsFocusIdx = 0; // 0=qual, 1=music, 2=sfx, 3=mute, 4=close
+  private pauseFocusIdx = 0;
+  private resultFocusIdx = 0;
+  private confirmFocusIdx = 1; // 0 = cancel, 1 = confirm
+  private onPointerClearFocus: (() => void) | null = null;
 
   private mapBounds = { minX: -120, maxX: 120, minZ: -100, maxZ: 70 };
   private trackPoints2D: { x: number; y: number }[] = [];
@@ -129,6 +209,8 @@ export class BekicotUI {
     boostCol: "",
   };
   private toastTimer = 0;
+  private barkTimer = 0;
+  private barkLockTimer = 0;
   private lapBannerTimer = 0;
   private lightningFlashTimer = 0;
   private lastScreen = "";
@@ -165,25 +247,24 @@ export class BekicotUI {
       </button>`
     ).join("");
 
-    const charCards = BEKICOT_CHARACTERS.map((c) => {
-      const bar = (v: number, col: string) =>
-        `<div class="bk-bar-track"><div class="bk-bar-fill" style="width:${(v / 5) * 100}%;background:${col};"></div></div>`;
-      return `
-        <button class="bk-char-card" data-char="${c.id}" type="button">
-          <div class="bk-char-head">
-            <span class="bk-char-icon">${c.icon}</span>
-            <div class="bk-char-meta">
-              <div class="bk-char-name">${c.name}</div>
-              <div class="bk-char-tag">${c.tagline}</div>
-            </div>
-          </div>
-          <div class="bk-stats">
-            <div class="bk-stat-row"><span>SPD</span>${bar(c.bars.SPD, "#38bdf8")}</div>
-            <div class="bk-stat-row"><span>ACC</span>${bar(c.bars.ACC, "#fb923c")}</div>
-            <div class="bk-stat-row"><span>DRF</span>${bar(c.bars.DRF, "#c084fc")}</div>
-          </div>
-        </button>`;
-    }).join("");
+    const charCards = BEKICOT_CHARACTERS.map(
+      (c) => `
+      <button class="bk-pick-card bk-char-card" data-char="${c.id}" type="button">
+        <span class="bk-pick-ico">${c.icon}</span>
+        <span class="bk-pick-nm">${c.name}</span>
+        <span class="bk-pick-trait">${c.shortTrait}</span>
+      </button>`
+    ).join("");
+
+    const vehCards = BEKICOT_VEHICLES.map(
+      (v) => `
+      <button class="bk-pick-card bk-veh-card${v.special ? " bk-special-card" : ""}" data-veh="${v.id}" type="button">
+        ${v.special ? `<span class="bk-sp-pill">★ SPECIAL</span>` : ""}
+        <span class="bk-pick-ico">${v.icon}</span>
+        <span class="bk-pick-nm">${v.name}</span>
+        <span class="bk-pick-trait">${v.shortTrait}</span>
+      </button>`
+    ).join("");
 
     const diffBtns = (["easy", "normal", "hard"] as DifficultyId[])
       .map((id) => `<button class="bk-diff-btn" data-diff="${id}" type="button">${DIFFICULTIES[id].name}</button>`)
@@ -201,63 +282,188 @@ export class BekicotUI {
           <div class="bk-logo-kicker">ROGUE ENGINE · BLENDER PBR · SEMI-REALISTIC</div>
           <h1 class="bk-logo" style="font-size:44px;">Crash <em>Bekicot</em></h1>
           <div class="bk-load-track"><div id="bk-load-bar" class="bk-load-bar"></div></div>
-          <div id="bk-load-text" class="bk-load-text">Memuat karakter Bekicot #7 &amp; kart PBR...</div>
+          <div id="bk-load-text" class="bk-load-text">Memuat 4 karakter Bekicot unik &amp; kart PBR...</div>
         </div>
       </div>
 
-      <!-- MAIN MENU OVERLAY -->
-      <div id="bk-menu" class="bk-overlay bk-hidden">
+      <!-- MULTI-STEP CONSOLE MENU OVERLAY -->
+      <div id="bk-menu" class="bk-overlay bk-hidden" data-step="home">
         <div class="bk-menu-top-bar">
-          <div class="bk-badge-track" id="bk-menu-track-badge">🏖️ Pantai Bekicot</div>
+          <div class="bk-top-left">
+            <div class="bk-badge-track" id="bk-menu-track-badge">🏖️ Pantai Bekicot</div>
+            <div class="bk-step-crumbs bk-hidden" id="bk-step-crumbs">
+              <button class="bk-crumb" data-jump="character" type="button"><span>1</span> Karakter</button>
+              <i class="bk-crumb-sep">›</i>
+              <button class="bk-crumb" data-jump="vehicle" type="button"><span>2</span> Kendaraan</button>
+              <i class="bk-crumb-sep">›</i>
+              <button class="bk-crumb" data-jump="track" type="button"><span>3</span> Lintasan</button>
+            </div>
+          </div>
           <div class="bk-top-actions">
+            <button id="bk-btn-gamepad" class="bk-icon-pill bk-gp-pill bk-hidden" type="button" title="Lihat tombol Gamepad">🎮 Gamepad</button>
+            <button id="bk-btn-settings" class="bk-icon-pill" type="button">⚙️ Pengaturan</button>
             <button id="bk-btn-help" class="bk-icon-pill" type="button">❓ Cara Main</button>
             <button id="bk-btn-mute" class="bk-icon-pill" type="button">${save.muted ? "🔇 Bisu" : "🔊 Audio"}</button>
           </div>
         </div>
 
-        <div class="bk-menu-shell">
-          <div class="bk-menu-left">
+        <!-- STEP 1: HOME / MENU UTAMA -->
+        <div id="bk-step-home" class="bk-step bk-home-shell">
+          <div class="bk-home-brand">
             <div class="bk-logo-kicker">ROGUE ENGINE · BLENDER PBR · SEMI-REALISTIC</div>
             <h1 class="bk-logo">Crash <em>Bekicot</em></h1>
-            <p class="bk-lead">${TRACK_LIST.length} trek bioma penuh (termasuk Ngarai Tirta dgn jembatan, terowongan &amp; sungai!), karakter Bekicot #7 PBR, drift 3-tier, dan Kejuaraan Pulau Bekicot.</p>
-            <div class="bk-record-pill" id="bk-menu-best">🏆 Rekor Terbaik: --:--.-</div>
+            <p class="bk-home-sub">Balapan kart 3D Pulau Bekicot dengan 4 karakter berkepribadian unik, 6 kart custom (2 Special) &amp; 5 lintasan bioma.</p>
+            <div class="bk-home-loadout" id="bk-home-loadout">🏁 Turbo + 🏎️ Aero Formula</div>
+            <div class="bk-gp-menu-hint bk-hidden" id="bk-menu-gp-hint"></div>
           </div>
 
-          <div class="bk-menu-card">
-            <div class="bk-mode-tabs">
-              <button class="bk-mode-btn" data-mode="arcade" type="button">🏁 Balap Cepat<small>Pilih 1 dari ${TRACK_LIST.length} trek</small></button>
-              <button class="bk-mode-btn" data-mode="cup" type="button">🏆 Kejuaraan<small>Seri ${TRACK_LIST.length} trek · Piala</small></button>
+          <div class="bk-home-card">
+            <button id="bk-home-arcade" class="bk-hero-mode-btn bk-hero-arcade" type="button">
+              <span class="bk-hm-ico">🏁</span>
+              <span class="bk-hm-text">
+                <b>BALAP CEPAT</b>
+                <small>Pilih karakter, kendaraan &amp; 1 dari ${TRACK_LIST.length} trek</small>
+              </span>
+              <span class="bk-hm-arr">▶</span>
+            </button>
+            <button id="bk-home-cup" class="bk-hero-mode-btn bk-hero-cup" type="button">
+              <span class="bk-hm-ico">🏆</span>
+              <span class="bk-hm-text">
+                <b>KEJUARAAN PULAU</b>
+                <small>Seri ${TRACK_LIST.length} trek beruntun · Raih piala juara</small>
+              </span>
+              <span class="bk-hm-arr">▶</span>
+            </button>
+            <div class="bk-home-sub-actions">
+              <button id="bk-home-settings" class="bk-btn-ghost" type="button">⚙️ Pengaturan</button>
+              <button id="bk-home-help" class="bk-btn-ghost" type="button">❓ Cara Main</button>
             </div>
-
-            <div id="bk-track-wrap">
-              <div class="bk-section-title">Pilih Lintasan (Live 3D)</div>
-              <div class="bk-track-grid">${trackCards}</div>
-            </div>
-            <div id="bk-cup-info" class="bk-cup-info bk-hidden">
-              <b>🏆 Seri Kejuaraan ${TRACK_LIST.length} Ronde</b>
-              <span>🏖️ Pantai → 🍄 Rimba → 🌋 Kawah → ❄️ Salju → 🌉 Ngarai · Poin 9 · 6 · 3 · 1</span>
-            </div>
-
-            <div class="bk-section-title" style="margin-top:10px;">Pilih Pembalap Bekicot (3D PBR)</div>
-            <div class="bk-char-grid">${charCards}</div>
-
-            <div class="bk-row-2col">
-              <div>
-                <div class="bk-section-title" style="margin-top:10px;">Kesulitan</div>
-                <div class="bk-diff-row">${diffBtns}</div>
-              </div>
-              <div>
-                <div class="bk-section-title" style="margin-top:10px;">Grafis</div>
-                <div class="bk-diff-row">${qualHtml}</div>
-              </div>
-            </div>
-
-            <div class="bk-vol-row">
-              <label>🎵 Musik <input id="bk-vol-music" type="range" min="0" max="100" value="${Math.round(save.musicVol * 100)}"></label>
-              <label>🔊 SFX <input id="bk-vol-sfx" type="range" min="0" max="100" value="${Math.round(save.sfxVol * 100)}"></label>
-            </div>
-            <button id="bk-btn-start" class="bk-btn-primary" type="button">🏁 MULAI BALAPAN <span>(ENTER)</span></button>
           </div>
+        </div>
+
+        <!-- STEP 2: CTR-STYLE CAMERA-PAN CHARACTER STAGE -->
+        <div id="bk-step-character" class="bk-step bk-carousel-step bk-hidden">
+          <div class="bk-stage-banner">
+            <span class="bk-stage-kicker" id="bk-char-stage-kicker">🔧 BENGKEL GRAND PRIX · GESER KAMERA ◀ ▶</span>
+          </div>
+
+          <button id="bk-char-prev" class="bk-arrow-btn bk-arrow-left" type="button" aria-label="Karakter Sebelumnya">◀</button>
+          <button id="bk-char-next" class="bk-arrow-btn bk-arrow-right" type="button" aria-label="Karakter Berikutnya">▶</button>
+
+          <div class="bk-dock">
+            <div class="bk-persona-card bk-dock-card" id="bk-char-persona">
+              <div class="bk-persona-head">
+                <div class="bk-persona-ico" id="bk-persona-ico">🏁</div>
+                <div>
+                  <div class="bk-persona-top">
+                    <span class="bk-persona-name" id="bk-persona-name">Turbo</span>
+                    <span class="bk-persona-style" id="bk-persona-style">Energik · Pro Racer</span>
+                  </div>
+                  <div class="bk-persona-epithet" id="bk-persona-epithet">Si Juara Pantang Mundur</div>
+                </div>
+              </div>
+              <div class="bk-persona-quote" id="bk-persona-quote">“Ayo gaspol! Nomor 7 nggak pernah kasih kendor!”</div>
+              <div class="bk-stats bk-inline-stats">
+                <div class="bk-stat-row"><span>SPD</span><div class="bk-bar-track"><div id="bk-char-spd" class="bk-bar-fill" style="width:60%;background:#38bdf8;"></div></div></div>
+                <div class="bk-stat-row"><span>ACC</span><div class="bk-bar-track"><div id="bk-char-acc" class="bk-bar-fill" style="width:60%;background:#fb923c;"></div></div></div>
+                <div class="bk-stat-row"><span>DRF</span><div class="bk-bar-track"><div id="bk-char-drf" class="bk-bar-fill" style="width:60%;background:#c084fc;"></div></div></div>
+              </div>
+            </div>
+
+            <div class="bk-dock-right">
+              <div class="bk-pick-grid" id="bk-char-grid">${charCards}</div>
+              <div class="bk-step-nav">
+                <button id="bk-char-back" class="bk-btn-ghost bk-nav-back" type="button">◀ Menu Utama (Esc)</button>
+                <button id="bk-char-next-step" class="bk-btn-primary bk-nav-next" type="button">Pilih Kendaraan ▶ <span>(ENTER)</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3: MOTORSPORT PIT GARAGE VEHICLE SELECT -->
+        <div id="bk-step-vehicle" class="bk-step bk-carousel-step bk-hidden">
+          <div class="bk-stage-banner">
+            <span class="bk-stage-kicker">🔧 GARASI PIT STOP · GESER KAMERA ◀ ▶</span>
+          </div>
+
+          <button id="bk-veh-prev" class="bk-arrow-btn bk-arrow-left" type="button" aria-label="Kendaraan Sebelumnya">◀</button>
+          <button id="bk-veh-next" class="bk-arrow-btn bk-arrow-right" type="button" aria-label="Kendaraan Berikutnya">▶</button>
+
+          <div class="bk-dock">
+            <div class="bk-dock-card bk-veh-info-card" id="bk-veh-info-card">
+              <div class="bk-veh-chip-row">
+                <div class="bk-veh-driver-chip" id="bk-veh-driver-chip">Pembalap: 🏁 Turbo</div>
+                <div class="bk-veh-special-badge bk-hidden" id="bk-veh-special-badge">★ SPECIAL</div>
+              </div>
+              <div class="bk-persona-head" style="margin-bottom:4px;">
+                <div class="bk-persona-ico bk-veh-ico-box" id="bk-veh-hero-ico">🏎️</div>
+                <div>
+                  <div class="bk-persona-name" id="bk-veh-hero-name">Aero Formula</div>
+                  <div class="bk-persona-epithet" id="bk-veh-hero-tag">Chassis aerodinamis seimbang</div>
+                </div>
+              </div>
+              <div class="bk-combo-mini-head">
+                <span id="bk-combo-title">🏁 Turbo + 🏎️ Aero Formula</span>
+                <small id="bk-combo-desc">Seimbang · Seimbang</small>
+              </div>
+              <div class="bk-stats bk-inline-stats">
+                <div class="bk-stat-row"><span>SPD</span><div class="bk-bar-track"><div id="bk-combo-spd" class="bk-bar-fill" style="width:60%;background:#38bdf8;"></div></div></div>
+                <div class="bk-stat-row"><span>ACC</span><div class="bk-bar-track"><div id="bk-combo-acc" class="bk-bar-fill" style="width:60%;background:#fb923c;"></div></div></div>
+                <div class="bk-stat-row"><span>DRF</span><div class="bk-bar-track"><div id="bk-combo-drf" class="bk-bar-fill" style="width:60%;background:#c084fc;"></div></div></div>
+              </div>
+            </div>
+
+            <div class="bk-dock-right">
+              <div class="bk-pick-grid" id="bk-veh-grid">${vehCards}</div>
+              <div class="bk-step-nav">
+                <button id="bk-veh-back" class="bk-btn-ghost bk-nav-back" type="button">◀ Karakter (Esc)</button>
+                <button id="bk-veh-next-step" class="bk-btn-primary bk-nav-next" type="button">Pilih Lintasan ▶ <span>(ENTER)</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 4: TRACK & DIFFICULTY (LIVE 3D TRACK PREVIEW) -->
+        <div id="bk-step-track" class="bk-step bk-track-step bk-hidden">
+          <div class="bk-dock bk-track-dock">
+            <div class="bk-dock-card bk-track-left">
+              <div id="bk-track-wrap">
+                <div class="bk-section-title">Pilih Lintasan (Live 3D)</div>
+                <div class="bk-track-grid">${trackCards}</div>
+                <div class="bk-track-sub" id="bk-track-sub">Teluk Tropis · Mercusuar · Gapura Kapal</div>
+              </div>
+              <div id="bk-cup-info" class="bk-cup-info bk-hidden">
+                <b>🏆 Seri Kejuaraan Pulau Bekicot (${TRACK_LIST.length} Ronde)</b>
+                <span>🏖️ Pantai → 🍄 Rimba → 🌋 Kawah → ❄️ Salju → 🌉 Ngarai · Poin 9 · 6 · 3 · 1</span>
+              </div>
+              <div class="bk-record-pill" id="bk-menu-best" style="margin-top:7px;">🏆 Rekor Terbaik: --:--.-</div>
+            </div>
+
+            <div class="bk-dock-right bk-track-right">
+              <div class="bk-track-loadout-chip" id="bk-track-loadout-chip">🏁 Turbo + 🏎️ Aero Formula</div>
+              <div class="bk-section-title" style="margin-top:6px;">Tingkat Kesulitan</div>
+              <div class="bk-diff-row" id="bk-diff-row">${diffBtns}</div>
+              <div class="bk-step-nav" style="margin-top:8px;">
+                <button id="bk-track-back" class="bk-btn-ghost bk-nav-back" type="button">◀ Kendaraan (Esc)</button>
+                <button id="bk-btn-start" class="bk-btn-primary bk-nav-next" type="button">🏁 MULAI BALAPAN <span>(ENTER)</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SETTINGS MODAL -->
+      <div id="bk-settings" class="bk-modal bk-hidden">
+        <div class="bk-modal-card bk-settings-card">
+          <h2>⚙️ PENGATURAN</h2>
+          <div class="bk-section-title" style="text-align:left;margin-top:10px;">Kualitas Grafis</div>
+          <div class="bk-diff-row" id="bk-qual-row">${qualHtml}</div>
+          <div class="bk-vol-row bk-settings-vol">
+            <label id="bk-vol-music-wrap">🎵 Musik <input id="bk-vol-music" type="range" min="0" max="100" value="${Math.round(save.musicVol * 100)}"></label>
+            <label id="bk-vol-sfx-wrap">🔊 SFX <input id="bk-vol-sfx" type="range" min="0" max="100" value="${Math.round(save.sfxVol * 100)}"></label>
+          </div>
+          <button id="bk-settings-mute" class="bk-btn-ghost" type="button">${save.muted ? "🔇 Audio: Bisu (Klik Aktifkan)" : "🔊 Audio: Aktif (Klik Bisukan)"}</button>
+          <button id="bk-settings-close" class="bk-btn-primary" type="button">✓ Simpan &amp; Tutup</button>
         </div>
       </div>
 
@@ -286,7 +492,6 @@ export class BekicotUI {
         <div id="bk-shock-badge" class="bk-shock-badge bk-hidden">⛈️ TERSENGAT PETIR · KECEPATAN TURUN!</div>
         <div id="bk-spore-badge" class="bk-spore-badge bk-hidden">🍄 SPORA JAMUR · KECEPATAN TURUN!</div>
         <div id="bk-wrongway" class="bk-wrongway bk-hidden">↩ SALAH ARAH!<small>PUTAR BALIK!</small></div>
-        <div id="bk-toast" class="bk-toast"></div>
         <div id="bk-countdown" class="bk-countdown bk-hidden">3</div>
         <div id="bk-lap-banner" class="bk-lap-banner bk-hidden"></div>
 
@@ -297,7 +502,18 @@ export class BekicotUI {
           <div id="bk-boost-label" class="bk-boost-label">DRIFT (SPASI)</div>
         </div>
 
-        <div class="bk-controls-hint ${isCoarse ? "bk-hidden" : ""}">
+        <div id="bk-bark" class="bk-bark">
+          <div id="bk-bark-avatar" class="bk-bark-avatar">🏁</div>
+          <div class="bk-bark-body">
+            <div class="bk-bark-head">
+              <span id="bk-bark-name" class="bk-bark-name">Turbo</span>
+              <span id="bk-bark-tag" class="bk-bark-tag bk-hidden">RIVAL</span>
+            </div>
+            <div id="bk-bark-text" class="bk-bark-text">GASPOL!</div>
+          </div>
+        </div>
+
+        <div id="bk-controls-hint" class="bk-controls-hint ${isCoarse ? "bk-hidden" : ""}">
           <b>WASD / Panah</b> Stir · <b>Spasi</b> Drift &amp; Air Trick · <b>E</b> Item · <b>C</b> Spion · <b>R</b> Ulang · <b>M</b> Bisu
         </div>
 
@@ -319,8 +535,8 @@ export class BekicotUI {
         <div class="bk-modal-card">
           <h2>⏸ JEDA BALAPAN</h2>
           <div class="bk-vol-row" style="margin:12px 0;">
-            <label>🎵 Musik <input id="bk-p-music" type="range" min="0" max="100" value="${Math.round(save.musicVol * 100)}"></label>
-            <label>🔊 SFX <input id="bk-p-sfx" type="range" min="0" max="100" value="${Math.round(save.sfxVol * 100)}"></label>
+            <label id="bk-p-music-wrap">🎵 Musik <input id="bk-p-music" type="range" min="0" max="100" value="${Math.round(save.musicVol * 100)}"></label>
+            <label id="bk-p-sfx-wrap">🔊 SFX <input id="bk-p-sfx" type="range" min="0" max="100" value="${Math.round(save.sfxVol * 100)}"></label>
           </div>
           <button id="bk-p-resume" class="bk-btn-primary" type="button">▶ Lanjut Balapan</button>
           <button id="bk-p-restart" class="bk-btn-ghost" type="button">↻ Ulangi Balapan (R)</button>
@@ -335,6 +551,7 @@ export class BekicotUI {
           <div id="bk-res-kicker" class="bk-res-kicker">PANTAI BEKICOT · 4 LAP</div>
           <h2 id="bk-res-title">🏆 JUARA 1!</h2>
           <div id="bk-res-badge" class="bk-res-badge bk-hidden">✨ REKOR BARU!</div>
+          <div id="bk-res-quote" class="bk-res-quote"></div>
           <div class="bk-res-panels">
             <div>
               <div class="bk-sub-label">Hasil Ronde</div>
@@ -365,10 +582,14 @@ export class BekicotUI {
             <li><b>Zona Es (Puncak Salju):</b> Grip lebih licin, tapi pengisian Drift <b>2× lebih cepat</b>!</li>
             <li><b>Ngarai Tirta (Trek Panjang):</b> Lintasi Jembatan Gantung &amp; Viaduk Batu, Terowongan Gua &amp; Terowongan Bawah Air, serta Zona Arung Air (pakai Boost agar meluncur tanpa hambatan air!).</li>
             <li><b>Spion Belakang (C / Q):</b> Tahan untuk melihat rival atau misil yang mengejar di belakangmu.</li>
+            <li><b>🎮 Gamepad / Controller:</b> <b>Left Stick / D-Pad</b> Stir &amp; Navigasi Menu · <b>RT / A</b> (R2 / ✕) Gas · <b>LT / B</b> (L2 / ○) Rem · <b>LB / RB</b> (L1 / R1) Drift &amp; Air Trick · <b>X</b> (□) Item (<b>LT+X</b> taruh TNT di belakang) · <b>Y</b> (△) Spion · <b>Start</b> Jeda · <b>Back</b> Ulangi. <i>(Jika gamepad sudah tercolok namun belum terdeteksi, tekan tombol apa saja di gamepad agar browser mengenalinya.)</i></li>
           </ul>
           <button id="bk-help-close" class="bk-btn-primary" type="button">Siap Balapan!</button>
         </div>
       </div>
+
+      <!-- GLOBAL TOAST (visible across Menu, Racing, Pause & Results!) -->
+      <div id="bk-toast" class="bk-toast"></div>
 
       <!-- RESTART CONFIRM MODAL -->
       <div id="bk-confirm-restart" class="bk-modal bk-confirm-modal bk-hidden" role="alertdialog" aria-modal="true">
@@ -393,7 +614,27 @@ export class BekicotUI {
     this.pauseEl = this.root.querySelector("#bk-pause")!;
     this.resultEl = this.root.querySelector("#bk-result")!;
     this.helpEl = this.root.querySelector("#bk-help")!;
+    this.settingsEl = this.root.querySelector("#bk-settings")!;
     this.confirmRestartEl = this.root.querySelector("#bk-confirm-restart")!;
+    this.stepHomeEl = this.root.querySelector("#bk-step-home")!;
+    this.stepCharEl = this.root.querySelector("#bk-step-character")!;
+    this.stepVehEl = this.root.querySelector("#bk-step-vehicle")!;
+    this.stepTrackEl = this.root.querySelector("#bk-step-track")!;
+    this.stepCrumbsEl = this.root.querySelector("#bk-step-crumbs")!;
+    this.homeLoadoutEl = this.root.querySelector("#bk-home-loadout")!;
+    this.charSpdEl = this.root.querySelector("#bk-char-spd")!;
+    this.charAccEl = this.root.querySelector("#bk-char-acc")!;
+    this.charDrfEl = this.root.querySelector("#bk-char-drf")!;
+    this.vehHeroIcoEl = this.root.querySelector("#bk-veh-hero-ico")!;
+    this.vehHeroNameEl = this.root.querySelector("#bk-veh-hero-name")!;
+    this.vehHeroTagEl = this.root.querySelector("#bk-veh-hero-tag")!;
+    this.vehSpecialBadgeEl = this.root.querySelector("#bk-veh-special-badge")!;
+    this.vehInfoCardEl = this.root.querySelector("#bk-veh-info-card")!;
+    this.vehDriverChipEl = this.root.querySelector("#bk-veh-driver-chip")!;
+    this.trackLoadoutChipEl = this.root.querySelector("#bk-track-loadout-chip")!;
+    this.trackSubtitleEl = this.root.querySelector("#bk-track-sub")!;
+    this.vehNextBtnEl = this.root.querySelector("#bk-veh-next-step")!;
+    this.settingsMuteBtnEl = this.root.querySelector("#bk-settings-mute")!;
     this.confirmRestartMsgEl = this.root.querySelector("#bk-cr-msg")!;
     this.countdownEl = this.root.querySelector("#bk-countdown")!;
     this.lapBannerEl = this.root.querySelector("#bk-lap-banner")!;
@@ -405,6 +646,17 @@ export class BekicotUI {
     this.lightningFlashEl = this.root.querySelector("#bk-lightning-flash")!;
     this.boostVignetteEl = this.root.querySelector("#bk-boost-vignette")!;
     this.toastEl = this.root.querySelector("#bk-toast")!;
+    this.barkEl = this.root.querySelector("#bk-bark")!;
+    this.barkAvatarEl = this.root.querySelector("#bk-bark-avatar")!;
+    this.barkNameEl = this.root.querySelector("#bk-bark-name")!;
+    this.barkTagEl = this.root.querySelector("#bk-bark-tag")!;
+    this.barkTextEl = this.root.querySelector("#bk-bark-text")!;
+    this.personaCardEl = this.root.querySelector("#bk-char-persona")!;
+    this.personaIcoEl = this.root.querySelector("#bk-persona-ico")!;
+    this.personaNameEl = this.root.querySelector("#bk-persona-name")!;
+    this.personaStyleEl = this.root.querySelector("#bk-persona-style")!;
+    this.personaEpithetEl = this.root.querySelector("#bk-persona-epithet")!;
+    this.personaQuoteEl = this.root.querySelector("#bk-persona-quote")!;
     this.minimapCanvas = this.root.querySelector("#bk-minimap")!;
     this.minimapCtx = this.minimapCanvas.getContext("2d")!;
 
@@ -420,10 +672,19 @@ export class BekicotUI {
     this.boostFillEl = this.root.querySelector("#bk-boost-fill")!;
     this.boostLabelEl = this.root.querySelector("#bk-boost-label")!;
     this.muteBtnEl = this.root.querySelector("#bk-btn-mute")!;
+    this.gpPillEl = this.root.querySelector("#bk-btn-gamepad")!;
+    this.menuGpHintEl = this.root.querySelector("#bk-menu-gp-hint")!;
+    this.controlsHintEl = this.root.querySelector("#bk-controls-hint")!;
+    this.hudPauseBtnEl = this.root.querySelector("#bk-hud-pause")!;
     this.menuTrackBadgeEl = this.root.querySelector("#bk-menu-track-badge")!;
     this.menuBestEl = this.root.querySelector("#bk-menu-best")!;
     this.trackGridWrapEl = this.root.querySelector("#bk-track-wrap")!;
     this.cupInfoEl = this.root.querySelector("#bk-cup-info")!;
+    this.comboTitleEl = this.root.querySelector("#bk-combo-title")!;
+    this.comboDescEl = this.root.querySelector("#bk-combo-desc")!;
+    this.comboSpdEl = this.root.querySelector("#bk-combo-spd")!;
+    this.comboAccEl = this.root.querySelector("#bk-combo-acc")!;
+    this.comboDrfEl = this.root.querySelector("#bk-combo-drf")!;
     this.startBtnEl = this.root.querySelector("#bk-btn-start")!;
     this.confettiEl = this.root.querySelector("#bk-confetti")!;
   }
@@ -496,12 +757,41 @@ export class BekicotUI {
   }
 
   private wireEvents() {
-    this.root.querySelectorAll<HTMLButtonElement>(".bk-mode-btn").forEach((btn) => {
+    // Home step buttons -> select mode & advance to CTR Character Select!
+    this.root.querySelector("#bk-home-arcade")?.addEventListener("click", () => {
+      this.actions.onSelectMode("arcade");
+      this.setMenuStep("character", true);
+    });
+    this.root.querySelector("#bk-home-cup")?.addEventListener("click", () => {
+      this.actions.onSelectMode("cup");
+      this.setMenuStep("character", true);
+    });
+    this.root.querySelector("#bk-home-settings")?.addEventListener("click", () => this.setSettingsOpen(true));
+    this.root.querySelector("#bk-home-help")?.addEventListener("click", () => this.setHelpOpen(true));
+
+    // Top step breadcrumbs
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-crumb").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const mode = btn.dataset.mode as GameModeId;
-        if (mode) this.actions.onSelectMode(mode);
+        const jump = btn.dataset.jump as MenuStep;
+        if (jump) this.setMenuStep(jump, true);
       });
     });
+
+    // Character Carousel arrows & navigation
+    this.root.querySelector("#bk-char-prev")?.addEventListener("click", () => this.cycleCharacter(-1));
+    this.root.querySelector("#bk-char-next")?.addEventListener("click", () => this.cycleCharacter(1));
+    this.root.querySelector("#bk-char-back")?.addEventListener("click", () => this.setMenuStep("home", true));
+    this.root.querySelector("#bk-char-next-step")?.addEventListener("click", () => this.setMenuStep("vehicle", true));
+
+    // Vehicle Garage Carousel arrows & navigation
+    this.root.querySelector("#bk-veh-prev")?.addEventListener("click", () => this.cycleVehicle(-1));
+    this.root.querySelector("#bk-veh-next")?.addEventListener("click", () => this.cycleVehicle(1));
+    this.root.querySelector("#bk-veh-back")?.addEventListener("click", () => this.setMenuStep("character", true));
+    this.root.querySelector("#bk-veh-next-step")?.addEventListener("click", () => this.setMenuStep("track", true));
+
+    // Track step navigation
+    this.root.querySelector("#bk-track-back")?.addEventListener("click", () => this.setMenuStep("vehicle", true));
+
     this.root.querySelectorAll<HTMLButtonElement>(".bk-track-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const tid = btn.dataset.track as TrackId;
@@ -512,6 +802,12 @@ export class BekicotUI {
       btn.addEventListener("click", () => {
         const id = btn.dataset.char as CharacterId;
         if (id) this.actions.onSelectCharacter(id);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-veh-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.veh as VehicleId;
+        if (id) this.actions.onSelectVehicle(id);
       });
     });
     this.root.querySelectorAll<HTMLButtonElement>(".bk-diff-btn").forEach((btn) => {
@@ -529,9 +825,18 @@ export class BekicotUI {
 
     this.root.querySelector("#bk-btn-start")?.addEventListener("click", () => this.actions.onStartRace());
     this.root.querySelector("#bk-btn-mute")?.addEventListener("click", () => this.actions.onToggleMute());
-    this.root.querySelector("#bk-btn-help")?.addEventListener("click", () => this.helpEl.classList.remove("bk-hidden"));
-    this.root.querySelector("#bk-help-close")?.addEventListener("click", () => this.helpEl.classList.add("bk-hidden"));
+    this.root.querySelector("#bk-btn-settings")?.addEventListener("click", () => this.setSettingsOpen(true));
+    this.root.querySelector("#bk-settings-mute")?.addEventListener("click", () => this.actions.onToggleMute());
+    this.root.querySelector("#bk-settings-close")?.addEventListener("click", () => this.setSettingsOpen(false));
+    this.root.querySelector("#bk-btn-gamepad")?.addEventListener("click", () => this.setHelpOpen(true));
+    this.root.querySelector("#bk-btn-help")?.addEventListener("click", () => this.setHelpOpen(true));
+    this.root.querySelector("#bk-help-close")?.addEventListener("click", () => this.setHelpOpen(false));
     this.root.querySelector("#bk-hud-pause")?.addEventListener("click", () => this.actions.onPauseClick());
+
+    this.onPointerClearFocus = () => {
+      if (this.gpFocusVisible) this.clearGamepadFocus();
+    };
+    this.root.addEventListener("pointerdown", this.onPointerClearFocus, { passive: true });
 
     this.root.querySelector("#bk-p-resume")?.addEventListener("click", () => this.actions.onResume());
     this.root.querySelector("#bk-p-restart")?.addEventListener("click", () => this.actions.onRestart());
@@ -578,33 +883,570 @@ export class BekicotUI {
     });
   }
 
+  private activeCharId: CharacterId = "turbo";
+  private activeVehId: VehicleId = "turbo";
+
+  private cycleCharacter(dir: number) {
+    const ci = BEKICOT_CHARACTERS.findIndex((c) => c.id === this.activeCharId);
+    const next = BEKICOT_CHARACTERS[(ci + dir + BEKICOT_CHARACTERS.length) % BEKICOT_CHARACTERS.length];
+    this.actions.onSelectCharacter(next.id);
+  }
+
+  private cycleVehicle(dir: number) {
+    const vi = BEKICOT_VEHICLES.findIndex((v) => v.id === this.activeVehId);
+    const next = BEKICOT_VEHICLES[(vi + dir + BEKICOT_VEHICLES.length) % BEKICOT_VEHICLES.length];
+    this.actions.onSelectVehicle(next.id);
+  }
+
+  public getMenuStep(): MenuStep {
+    return this.menuStep;
+  }
+
+  public setMenuStep(step: MenuStep, notify = false) {
+    this.menuStep = step;
+    this.menuEl.dataset.step = step;
+    this.stepHomeEl.classList.toggle("bk-hidden", step !== "home");
+    this.stepCharEl.classList.toggle("bk-hidden", step !== "character");
+    this.stepVehEl.classList.toggle("bk-hidden", step !== "vehicle");
+    this.stepTrackEl.classList.toggle("bk-hidden", step !== "track");
+
+    const showCrumbs = step !== "home";
+    this.stepCrumbsEl.classList.toggle("bk-hidden", !showCrumbs);
+    this.menuTrackBadgeEl.classList.toggle("bk-hidden", showCrumbs);
+
+    const order: MenuStep[] = ["character", "vehicle", "track"];
+    const curOrd = order.indexOf(step);
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-crumb").forEach((btn) => {
+      const idx = order.indexOf(btn.dataset.jump as MenuStep);
+      btn.classList.toggle("active", idx === curOrd);
+      btn.classList.toggle("done", idx >= 0 && curOrd > idx);
+    });
+
+    this.homeFocusIdx = 0;
+    this.trackFocusRow = "start";
+    if (this.inputMode === "gamepad" && this.gpConnected && this.lastScreen === "menu") {
+      this.syncMenuFocusVisual();
+    }
+    if (notify) this.actions.onMenuStepChange(step);
+  }
+
+  public isSettingsOpen(): boolean {
+    return !this.settingsEl.classList.contains("bk-hidden");
+  }
+
+  public setSettingsOpen(open: boolean) {
+    this.settingsEl.classList.toggle("bk-hidden", !open);
+    if (open) {
+      this.settingsFocusIdx = 0;
+      if (this.gpFocusVisible) this.syncSettingsFocusVisual();
+    } else if (this.gpFocusVisible && this.lastScreen === "menu") {
+      this.syncMenuFocusVisual();
+    }
+  }
+
+  public handleMenuKeyboard(hit: (code: string) => boolean, save: SaveData) {
+    if (this.isHelpOpen()) {
+      if (hit("Escape") || hit("Enter")) this.setHelpOpen(false);
+      return;
+    }
+    if (this.isSettingsOpen()) {
+      if (hit("Escape") || hit("Enter")) this.setSettingsOpen(false);
+      return;
+    }
+
+    if (this.menuStep === "home") {
+      if (hit("Enter")) {
+        this.actions.onSelectMode(save.mode);
+        this.setMenuStep("character", true);
+      }
+      return;
+    }
+
+    if (this.menuStep === "character") {
+      if (hit("ArrowLeft") || hit("KeyA")) this.cycleCharacter(-1);
+      else if (hit("ArrowRight") || hit("KeyD")) this.cycleCharacter(1);
+      else if (hit("Enter")) this.setMenuStep("vehicle", true);
+      else if (hit("Escape")) this.setMenuStep("home", true);
+      return;
+    }
+
+    if (this.menuStep === "vehicle") {
+      if (hit("ArrowLeft") || hit("KeyA")) this.cycleVehicle(-1);
+      else if (hit("ArrowRight") || hit("KeyD")) this.cycleVehicle(1);
+      else if (hit("Enter")) this.setMenuStep("track", true);
+      else if (hit("Escape")) this.setMenuStep("character", true);
+      return;
+    }
+
+    if (this.menuStep === "track") {
+      if (save.mode !== "cup") {
+        if (hit("ArrowLeft") || hit("KeyA")) {
+          const ti = TRACK_LIST.findIndex((t) => t.id === save.trackId);
+          this.actions.onSelectTrack(TRACK_LIST[(ti - 1 + TRACK_LIST.length) % TRACK_LIST.length].id);
+        } else if (hit("ArrowRight") || hit("KeyD")) {
+          const ti = TRACK_LIST.findIndex((t) => t.id === save.trackId);
+          this.actions.onSelectTrack(TRACK_LIST[(ti + 1) % TRACK_LIST.length].id);
+        }
+      }
+      if (hit("Enter")) this.actions.onStartRace();
+      else if (hit("Escape")) this.setMenuStep("vehicle", true);
+    }
+  }
+
   public syncMenuSelection(save: SaveData) {
+    this.activeCharId = save.charId;
+    this.activeVehId = save.vehicleId;
     const tr = getTrackById(save.trackId);
     this.menuTrackBadgeEl.innerHTML = `${tr.icon} ${tr.name} <small>${tr.subtitle}</small>`;
+    this.trackSubtitleEl.textContent = `${tr.icon} ${tr.name} — ${tr.subtitle}`;
 
-    this.root.querySelectorAll<HTMLButtonElement>(".bk-mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === save.mode));
     this.root.querySelectorAll<HTMLButtonElement>(".bk-track-btn").forEach((b) => b.classList.toggle("active", b.dataset.track === save.trackId));
     this.root.querySelectorAll<HTMLButtonElement>(".bk-char-card").forEach((b) => b.classList.toggle("active", b.dataset.char === save.charId));
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-veh-card").forEach((b) => b.classList.toggle("active", b.dataset.veh === save.vehicleId));
     this.root.querySelectorAll<HTMLButtonElement>(".bk-diff-btn").forEach((b) => b.classList.toggle("active", b.dataset.diff === save.diff));
     this.root.querySelectorAll<HTMLButtonElement>(".bk-qual-btn").forEach((b) => b.classList.toggle("active", b.dataset.qual === save.quality));
 
+    const selChar = getCharacterById(save.charId);
+    const selVeh = getVehicleById(save.vehicleId);
+    const combo = combineKartStats(selChar, selVeh);
+
+    // Character screen stats
+    this.charSpdEl.style.width = `${Math.round((selChar.bars.SPD / 5) * 100)}%`;
+    this.charAccEl.style.width = `${Math.round((selChar.bars.ACC / 5) * 100)}%`;
+    this.charDrfEl.style.width = `${Math.round((selChar.bars.DRF / 5) * 100)}%`;
+
+    // Vehicle screen hero & combined stats
+    this.vehDriverChipEl.textContent = `Pembalap: ${selChar.icon} ${selChar.name}`;
+    this.vehHeroIcoEl.textContent = selVeh.icon;
+    this.vehHeroNameEl.textContent = selVeh.name;
+    this.vehHeroTagEl.textContent = selVeh.tagline;
+    const isSpec = !!selVeh.special;
+    this.vehSpecialBadgeEl.classList.toggle("bk-hidden", !isSpec);
+    if (isSpec) {
+      this.vehSpecialBadgeEl.textContent = selVeh.specialBadge || "★ SPECIAL";
+      const spHex = `#${selVeh.boostHex.toString(16).padStart(6, "0")}`;
+      this.vehSpecialBadgeEl.style.borderColor = spHex;
+      this.vehSpecialBadgeEl.style.color = spHex;
+      this.vehInfoCardEl.style.borderColor = spHex;
+      this.vehHeroIcoEl.style.borderColor = spHex;
+    } else {
+      this.vehInfoCardEl.style.borderColor = "rgba(56, 189, 248, 0.45)";
+      this.vehHeroIcoEl.style.borderColor = "#38bdf8";
+    }
+    this.comboTitleEl.textContent = `${selChar.icon} ${selChar.name}  +  ${selVeh.icon} ${selVeh.name}`;
+    this.comboDescEl.textContent = `${selChar.shortTrait} · ${selVeh.shortTrait}`;
+    this.comboSpdEl.style.width = `${Math.round((combo.bars.SPD / 5) * 100)}%`;
+    this.comboAccEl.style.width = `${Math.round((combo.bars.ACC / 5) * 100)}%`;
+    this.comboDrfEl.style.width = `${Math.round((combo.bars.DRF / 5) * 100)}%`;
+
+    // Home & Track active loadout chips
+    const trophyCount = (["easy", "normal", "hard"] as DifficultyId[]).filter((d) => save.cupTrophies[d]).length;
+    const cupStr = trophyCount > 0 ? ` · 🏆 ${trophyCount}/3 Piala` : "";
+    this.homeLoadoutEl.textContent = `${selChar.icon} ${selChar.name} + ${selVeh.icon} ${selVeh.name}${cupStr}`;
+    this.trackLoadoutChipEl.textContent = `${selChar.icon} ${selChar.name} + ${selVeh.icon} ${selVeh.name}`;
+
+    this.updatePersonaSpotlight(selChar);
+
+    this.currentMode = save.mode;
     this.trackGridWrapEl.classList.toggle("bk-hidden", save.mode === "cup");
     this.cupInfoEl.classList.toggle("bk-hidden", save.mode !== "cup");
-    this.startBtnEl.innerHTML =
-      save.mode === "cup"
-        ? `🏆 MULAI KEJUARAAN ${TRACK_LIST.length}-TREK <span>(ENTER)</span>`
-        : `🏁 MULAI BALAPAN <span>(ENTER)</span>`;
+    this.refreshInputPrompts();
 
     this.muteBtnEl.textContent = save.muted ? "🔇 Bisu" : "🔊 Audio";
+    this.settingsMuteBtnEl.textContent = save.muted ? "🔇 Audio: Bisu (Klik Aktifkan)" : "🔊 Audio: Aktif (Klik Bisukan)";
 
-    const trophyCount = (["easy", "normal", "hard"] as DifficultyId[]).filter((d) => save.cupTrophies[d]).length;
     const best = save.bestRace[`${save.trackId}_${save.diff}`];
     const lap = save.bestLap[save.trackId];
-    const cupStr = trophyCount > 0 ? ` · 🏆 ${trophyCount}/3 Piala` : "";
     const lapStr = lap ? ` · Best Lap ${formatRaceTime(lap)}` : "";
     this.menuBestEl.textContent = best
       ? `🏆 Rekor ${tr.name} (${DIFFICULTIES[save.diff].name}): ${formatRaceTime(best)}${lapStr}${cupStr}`
       : `🏆 ${tr.name} (${DIFFICULTIES[save.diff].name}): Belum ada rekor${lapStr}${cupStr}`;
+  }
+
+  public isHelpOpen(): boolean {
+    return !this.helpEl.classList.contains("bk-hidden");
+  }
+
+  public setHelpOpen(open: boolean) {
+    this.helpEl.classList.toggle("bk-hidden", !open);
+    if (open && this.gpFocusVisible) {
+      this.applyGamepadFocus(this.root.querySelector<HTMLElement>("#bk-help-close"));
+    } else if (!open && this.gpFocusVisible && this.lastScreen === "menu") {
+      this.syncMenuFocusVisual();
+    }
+  }
+
+  public setGamepadStatus(connected: boolean, displayName: string, labels: GamepadButtonLabels) {
+    this.gpConnected = connected;
+    this.gpName = displayName;
+    this.gpLabels = labels;
+    this.gpPillEl.classList.toggle("bk-hidden", !connected);
+    if (connected) {
+      this.gpPillEl.innerHTML = `<span class="bk-gp-dot"></span>🎮 ${displayName || "Gamepad"}`;
+      this.menuGpHintEl.classList.remove("bk-hidden");
+      this.menuGpHintEl.innerHTML = `🎮 <b>D-Pad / Stick</b> Navigasi · <b>${labels.confirm}/${labels.start}</b> Mulai · <b>${labels.rear}</b> Cara Main · <b>${labels.item}</b> Audio`;
+    } else {
+      this.menuGpHintEl.classList.add("bk-hidden");
+      this.clearGamepadFocus();
+    }
+    this.refreshInputPrompts();
+  }
+
+  public setInputMode(mode: "keyboard" | "gamepad") {
+    if (this.inputMode === mode) return;
+    this.inputMode = mode;
+    if (mode === "keyboard") this.clearGamepadFocus();
+    this.refreshInputPrompts();
+  }
+
+  private refreshInputPrompts() {
+    const gp = this.inputMode === "gamepad" && this.gpConnected;
+    const l = this.gpLabels;
+
+    this.startBtnEl.innerHTML =
+      this.currentMode === "cup"
+        ? `🏆 MULAI KEJUARAAN <span>(${gp ? `${l.confirm} / ${l.start}` : "ENTER"})</span>`
+        : `🏁 MULAI BALAPAN <span>(${gp ? `${l.confirm} / ${l.start}` : "ENTER"})</span>`;
+
+    this.vehNextBtnEl.innerHTML =
+      this.currentMode === "cup"
+        ? `Siap Kejuaraan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`
+        : `Pilih Lintasan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`;
+
+    const cNext = this.root.querySelector<HTMLButtonElement>("#bk-char-next-step");
+    if (cNext) cNext.innerHTML = `Pilih Kendaraan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`;
+    const cBack = this.root.querySelector<HTMLButtonElement>("#bk-char-back");
+    if (cBack) cBack.textContent = gp ? `◀ Menu (${l.back})` : "◀ Menu Utama (Esc)";
+    const vBack = this.root.querySelector<HTMLButtonElement>("#bk-veh-back");
+    if (vBack) vBack.textContent = gp ? `◀ Karakter (${l.back})` : "◀ Karakter (Esc)";
+    const tBack = this.root.querySelector<HTMLButtonElement>("#bk-track-back");
+    if (tBack) tBack.textContent = gp ? `◀ Kendaraan (${l.back})` : "◀ Kendaraan (Esc)";
+
+    this.hudPauseBtnEl.textContent = gp ? `⏸ Jeda (${l.start})` : "⏸ Jeda (Esc)";
+
+    this.controlsHintEl.innerHTML = gp
+      ? `🎮 <b>Stick / D-Pad</b> Stir · <b>${l.gas}</b> Gas · <b>${l.brake}</b> Rem · <b>${l.drift}</b> Drift &amp; Trick · <b>${l.item}</b> Item · <b>${l.rear}</b> Spion · <b>${l.start}</b> Jeda`
+      : `<b>WASD / Panah</b> Stir · <b>Spasi</b> Drift &amp; Air Trick · <b>E</b> Item · <b>C</b> Spion · <b>R</b> Ulang · <b>M</b> Bisu`;
+
+    const pResume = this.root.querySelector<HTMLButtonElement>("#bk-p-resume");
+    const pRestart = this.root.querySelector<HTMLButtonElement>("#bk-p-restart");
+    const rNext = this.root.querySelector<HTMLButtonElement>("#bk-r-next");
+    const rAgain = this.root.querySelector<HTMLButtonElement>("#bk-r-again");
+    const crNo = this.root.querySelector<HTMLButtonElement>("#bk-cr-no");
+    const crYes = this.root.querySelector<HTMLButtonElement>("#bk-cr-yes");
+
+    if (pResume) pResume.textContent = gp ? `▶ Lanjut Balapan (${l.confirm} / ${l.back})` : "▶ Lanjut Balapan";
+    if (pRestart) pRestart.textContent = gp ? `↻ Ulangi Balapan (${l.select})` : "↻ Ulangi Balapan (R)";
+    if (rNext) rNext.textContent = gp ? `▶ Ronde Berikutnya (${l.confirm})` : "▶ Ronde Berikutnya (ENTER)";
+    if (rAgain) {
+      const againLbl = this.isCupFinalResult ? "↻ Ulangi Kejuaraan" : "↻ Balapan Lagi";
+      rAgain.textContent = gp ? `${againLbl} (${l.confirm})` : `${againLbl} (R)`;
+    }
+    if (crNo) crNo.textContent = gp ? `Batal (${l.back})` : "Batal (Esc)";
+    if (crYes) crYes.textContent = gp ? `↻ Ya, Ulangi (${l.confirm})` : "↻ Ya, Ulangi (Enter)";
+
+    // Force HUD cache refresh for drift / item button hints on next frame
+    this.hudCache.boostLbl = "";
+    this.hudCache.itemName = "";
+  }
+
+  private clearGamepadFocus() {
+    this.gpFocusVisible = false;
+    if (this.gpFocusedEl) {
+      this.gpFocusedEl.classList.remove("bk-gp-focus");
+      this.gpFocusedEl = null;
+    }
+  }
+
+  private applyGamepadFocus(el: HTMLElement | null) {
+    if (this.gpFocusedEl && this.gpFocusedEl !== el) {
+      this.gpFocusedEl.classList.remove("bk-gp-focus");
+    }
+    this.gpFocusedEl = el;
+    this.gpFocusVisible = !!el;
+    if (el) el.classList.add("bk-gp-focus");
+  }
+
+  private syncMenuFocusVisual() {
+    if (this.menuStep === "home") {
+      const ids = ["#bk-home-arcade", "#bk-home-cup", "#bk-home-settings", "#bk-home-help"];
+      this.applyGamepadFocus(this.root.querySelector<HTMLElement>(ids[this.homeFocusIdx] || ids[0]));
+    } else if (this.menuStep === "character") {
+      this.applyGamepadFocus(this.root.querySelector<HTMLElement>("#bk-char-grid"));
+    } else if (this.menuStep === "vehicle") {
+      this.applyGamepadFocus(this.root.querySelector<HTMLElement>("#bk-veh-grid"));
+    } else {
+      const map: Record<typeof this.trackFocusRow, string> = {
+        track: "#bk-track-wrap",
+        diff: "#bk-diff-row",
+        start: "#bk-btn-start",
+      };
+      this.applyGamepadFocus(this.root.querySelector<HTMLElement>(map[this.trackFocusRow]));
+    }
+  }
+
+  private syncSettingsFocusVisual() {
+    const ids = ["#bk-qual-row", "#bk-vol-music-wrap", "#bk-vol-sfx-wrap", "#bk-settings-mute", "#bk-settings-close"];
+    this.applyGamepadFocus(this.root.querySelector<HTMLElement>(ids[this.settingsFocusIdx] || ids[0]));
+  }
+
+  private syncPauseFocusVisual() {
+    const ids = ["#bk-p-resume", "#bk-p-music-wrap", "#bk-p-sfx-wrap", "#bk-p-restart", "#bk-p-menu"];
+    this.applyGamepadFocus(this.root.querySelector<HTMLElement>(ids[this.pauseFocusIdx] || ids[0]));
+  }
+
+  private getVisibleResultButtons(): HTMLButtonElement[] {
+    const ids = ["#bk-r-next", "#bk-r-again", "#bk-r-menu"];
+    const out: HTMLButtonElement[] = [];
+    for (const id of ids) {
+      const btn = this.root.querySelector<HTMLButtonElement>(id);
+      if (btn && !btn.classList.contains("bk-hidden")) out.push(btn);
+    }
+    return out;
+  }
+
+  private syncResultFocusVisual() {
+    const btns = this.getVisibleResultButtons();
+    if (btns.length === 0) return;
+    this.resultFocusIdx = ((this.resultFocusIdx % btns.length) + btns.length) % btns.length;
+    this.applyGamepadFocus(btns[this.resultFocusIdx]);
+  }
+
+  private syncConfirmFocusVisual() {
+    const id = this.confirmFocusIdx === 1 ? "#bk-cr-yes" : "#bk-cr-no";
+    this.applyGamepadFocus(this.root.querySelector<HTMLElement>(id));
+  }
+
+  private adjustSlider(primaryId: string, mirrorId: string, deltaPct: number, cb: (v: number) => void) {
+    const el = this.root.querySelector<HTMLInputElement>(primaryId);
+    if (!el) return;
+    const next = Math.max(0, Math.min(100, Math.round(Number(el.value) + deltaPct)));
+    el.value = String(next);
+    const mirror = this.root.querySelector<HTMLInputElement>(mirrorId);
+    if (mirror) mirror.value = String(next);
+    cb(next / 100);
+  }
+
+  public handleGamepadNavigation(
+    gp: GamepadSnapshot,
+    save: SaveData,
+    screen: "menu" | "paused" | "result",
+    restartConfirmOpen: boolean,
+    dt: number
+  ) {
+    if (!gp.connected) return;
+
+    // 1. Restart Confirm Dialog (highest priority modal)
+    if (restartConfirmOpen) {
+      if (gp.navLeft || gp.navRight || gp.navUp || gp.navDown) {
+        this.confirmFocusIdx = this.confirmFocusIdx === 1 ? 0 : 1;
+        this.syncConfirmFocusVisual();
+      } else if (!this.gpFocusVisible && (gp.confirmDown || gp.cancelDown)) {
+        this.syncConfirmFocusVisual();
+      }
+      if (gp.confirmDown) {
+        if (this.confirmFocusIdx === 1) this.actions.onConfirmRestart();
+        else this.actions.onCancelRestart();
+      } else if (gp.cancelDown || gp.restartDown) {
+        this.actions.onCancelRestart();
+      }
+      return;
+    }
+
+    // 2. Help Modal
+    if (this.isHelpOpen()) {
+      const card = this.root.querySelector<HTMLElement>(".bk-help-card");
+      if (card) {
+        if (Math.abs(gp.scrollY) > 0.22) card.scrollTop += gp.scrollY * 320 * dt;
+        if (gp.navDown) card.scrollTop += 64;
+        if (gp.navUp) card.scrollTop -= 64;
+      }
+      if (gp.confirmDown || gp.cancelDown || gp.helpDown || gp.pauseDown) {
+        this.setHelpOpen(false);
+      }
+      return;
+    }
+
+    // 2B. Settings Modal
+    if (this.isSettingsOpen()) {
+      const total = 5;
+      if (gp.navUp || gp.navDown) {
+        this.settingsFocusIdx = (this.settingsFocusIdx + (gp.navDown ? 1 : -1) + total) % total;
+        this.syncSettingsFocusVisual();
+      }
+      if (gp.navLeft || gp.navRight) {
+        const dir = gp.navRight ? 1 : -1;
+        this.syncSettingsFocusVisual();
+        if (this.settingsFocusIdx === 0) {
+          const list: QualityId[] = ["high", "medium", "low"];
+          const qi = list.indexOf(save.quality);
+          this.actions.onSelectQuality(list[(qi + dir + list.length) % list.length]);
+        } else if (this.settingsFocusIdx === 1) {
+          this.adjustSlider("#bk-vol-music", "#bk-p-music", dir * 5, (v) => this.actions.onMusicVol(v));
+        } else if (this.settingsFocusIdx === 2) {
+          this.adjustSlider("#bk-vol-sfx", "#bk-p-sfx", dir * 5, (v) => this.actions.onSfxVol(v));
+        }
+      }
+      if (gp.confirmDown) {
+        if (this.settingsFocusIdx === 3) this.actions.onToggleMute();
+        else if (this.settingsFocusIdx === 4) this.setSettingsOpen(false);
+        else {
+          this.settingsFocusIdx = 4;
+          this.syncSettingsFocusVisual();
+        }
+      } else if (gp.cancelDown || gp.pauseDown) {
+        this.setSettingsOpen(false);
+      }
+      return;
+    }
+
+    // 3. Multi-Step Console Menu
+    if (screen === "menu") {
+      if (gp.helpDown) {
+        this.setHelpOpen(true);
+        return;
+      }
+      if (gp.itemDown || gp.muteDown) {
+        this.actions.onToggleMute();
+        return;
+      }
+
+      if (this.menuStep === "home") {
+        const total = 4;
+        if (gp.navUp || gp.navDown || gp.navLeft || gp.navRight) {
+          const step = gp.navDown || gp.navRight ? 1 : -1;
+          this.homeFocusIdx = (this.homeFocusIdx + step + total) % total;
+          this.syncMenuFocusVisual();
+        }
+        if (gp.confirmDown || gp.pauseDown) {
+          if (this.homeFocusIdx === 0) {
+            this.actions.onSelectMode("arcade");
+            this.setMenuStep("character", true);
+          } else if (this.homeFocusIdx === 1) {
+            this.actions.onSelectMode("cup");
+            this.setMenuStep("character", true);
+          } else if (this.homeFocusIdx === 2) {
+            this.setSettingsOpen(true);
+          } else {
+            this.setHelpOpen(true);
+          }
+        }
+        return;
+      }
+
+      if (this.menuStep === "character") {
+        if (gp.navLeft || gp.navRight) {
+          this.cycleCharacter(gp.navRight ? 1 : -1);
+          this.syncMenuFocusVisual();
+        }
+        if (gp.confirmDown || gp.pauseDown) {
+          this.setMenuStep("vehicle", true);
+        } else if (gp.cancelDown) {
+          this.setMenuStep("home", true);
+        }
+        return;
+      }
+
+      if (this.menuStep === "vehicle") {
+        if (gp.navLeft || gp.navRight) {
+          this.cycleVehicle(gp.navRight ? 1 : -1);
+          this.syncMenuFocusVisual();
+        }
+        if (gp.confirmDown || gp.pauseDown) {
+          this.setMenuStep("track", true);
+        } else if (gp.cancelDown) {
+          this.setMenuStep("character", true);
+        }
+        return;
+      }
+
+      // Step 4: Track & Difficulty
+      const rows: Array<"track" | "diff" | "start"> = save.mode === "cup" ? ["diff", "start"] : ["track", "diff", "start"];
+      let rIdx = rows.indexOf(this.trackFocusRow);
+      if (rIdx < 0) {
+        this.trackFocusRow = "start";
+        rIdx = rows.length - 1;
+      }
+      if (gp.navUp || gp.navDown) {
+        rIdx = (rIdx + (gp.navDown ? 1 : -1) + rows.length) % rows.length;
+        this.trackFocusRow = rows[rIdx];
+        this.syncMenuFocusVisual();
+      }
+      if (gp.navLeft || gp.navRight) {
+        const dir = gp.navRight ? 1 : -1;
+        this.syncMenuFocusVisual();
+        if (this.trackFocusRow === "track") {
+          const ti = TRACK_LIST.findIndex((t) => t.id === save.trackId);
+          this.actions.onSelectTrack(TRACK_LIST[(ti + dir + TRACK_LIST.length) % TRACK_LIST.length].id);
+        } else if (this.trackFocusRow === "diff") {
+          const list: DifficultyId[] = ["easy", "normal", "hard"];
+          const di = list.indexOf(save.diff);
+          this.actions.onSelectDifficulty(list[(di + dir + list.length) % list.length]);
+        }
+      }
+      if (gp.pauseDown) {
+        this.actions.onStartRace();
+      } else if (gp.confirmDown) {
+        if (this.trackFocusRow === "start") this.actions.onStartRace();
+        else {
+          this.trackFocusRow = rows[Math.min(rows.length - 1, rIdx + 1)];
+          this.syncMenuFocusVisual();
+        }
+      } else if (gp.cancelDown) {
+        this.setMenuStep("vehicle", true);
+      }
+      return;
+    }
+
+    // 4. Pause Modal
+    if (screen === "paused") {
+      if (gp.cancelDown || gp.pauseDown) {
+        this.actions.onResume();
+        return;
+      }
+      const total = 5;
+      if (gp.navUp || gp.navDown) {
+        const step = gp.navDown ? 1 : -1;
+        this.pauseFocusIdx = (this.pauseFocusIdx + step + total) % total;
+        this.syncPauseFocusVisual();
+      }
+      if ((gp.navLeft || gp.navRight) && (this.pauseFocusIdx === 1 || this.pauseFocusIdx === 2)) {
+        const dir = gp.navRight ? 1 : -1;
+        this.syncPauseFocusVisual();
+        if (this.pauseFocusIdx === 1) {
+          this.adjustSlider("#bk-p-music", "#bk-vol-music", dir * 5, (v) => this.actions.onMusicVol(v));
+        } else {
+          this.adjustSlider("#bk-p-sfx", "#bk-vol-sfx", dir * 5, (v) => this.actions.onSfxVol(v));
+        }
+      }
+      if (gp.confirmDown) {
+        if (this.pauseFocusIdx === 0) this.actions.onResume();
+        else if (this.pauseFocusIdx === 3) this.actions.onRestart();
+        else if (this.pauseFocusIdx === 4) this.actions.onBackToMenu();
+        else {
+          this.pauseFocusIdx = 0;
+          this.syncPauseFocusVisual();
+        }
+      }
+      return;
+    }
+
+    // 5. Result / Podium Modal
+    if (screen === "result") {
+      const btns = this.getVisibleResultButtons();
+      if (btns.length === 0) return;
+      if (gp.navUp || gp.navDown || gp.navLeft || gp.navRight) {
+        const step = gp.navDown || gp.navRight ? 1 : -1;
+        this.resultFocusIdx = (this.resultFocusIdx + step + btns.length) % btns.length;
+        this.syncResultFocusVisual();
+      }
+      if (gp.confirmDown) {
+        const target = btns[this.resultFocusIdx] || btns[0];
+        target?.click();
+      } else if (gp.pauseDown) {
+        btns[0]?.click();
+      }
+    }
   }
 
   public setScreen(screen: "menu" | "racing" | "paused" | "result") {
@@ -614,13 +1456,42 @@ export class BekicotUI {
     this.hudEl.classList.toggle("bk-hidden", screen === "menu");
     this.pauseEl.classList.toggle("bk-hidden", screen !== "paused");
     this.resultEl.classList.toggle("bk-hidden", screen !== "result");
-    if (screen !== "menu") this.helpEl.classList.add("bk-hidden");
+    if (screen !== "menu") {
+      this.helpEl.classList.add("bk-hidden");
+      this.settingsEl.classList.add("bk-hidden");
+    }
     if (screen !== "result") this.confettiEl.innerHTML = "";
+
+    // Reset gamepad focus cleanly for the newly entered screen
+    if (screen === "menu") {
+      this.homeFocusIdx = 0;
+      this.trackFocusRow = "start";
+      if (this.inputMode === "gamepad" && this.gpConnected) this.syncMenuFocusVisual();
+      else this.clearGamepadFocus();
+    } else if (screen === "paused") {
+      this.pauseFocusIdx = 0;
+      if (this.inputMode === "gamepad" && this.gpConnected) this.syncPauseFocusVisual();
+      else this.clearGamepadFocus();
+    } else if (screen === "result") {
+      this.resultFocusIdx = 0;
+      if (this.inputMode === "gamepad" && this.gpConnected) this.syncResultFocusVisual();
+      else this.clearGamepadFocus();
+    } else {
+      this.clearGamepadFocus();
+    }
   }
 
   public setRestartConfirm(open: boolean, message?: string) {
     if (message) this.confirmRestartMsgEl.textContent = message;
     this.confirmRestartEl.classList.toggle("bk-hidden", !open);
+    if (open) {
+      this.confirmFocusIdx = 1;
+      if (this.inputMode === "gamepad" && this.gpConnected) this.syncConfirmFocusVisual();
+    } else if (this.inputMode === "gamepad" && this.gpConnected) {
+      if (this.lastScreen === "paused") this.syncPauseFocusVisual();
+      else if (this.lastScreen === "result") this.syncResultFocusVisual();
+      else this.clearGamepadFocus();
+    }
   }
 
   public setCountdown(text: string | null, accent?: string) {
@@ -631,6 +1502,58 @@ export class BekicotUI {
     this.countdownEl.classList.remove("bk-hidden");
     this.countdownEl.textContent = text;
     this.countdownEl.style.color = accent || "#fde047";
+  }
+
+  public updatePersonaSpotlight(char: CharacterDef, customQuote?: string) {
+    const accent = `#${char.accentHex.toString(16).padStart(6, "0")}`;
+    const stageNames: Record<CharacterId, string> = {
+      turbo: "🔧 BENGKEL GRAND PRIX",
+      karang: "🌋 KAWAH LAVA BAJAK LAUT",
+      kiko: "⛩️ DOJO SHINOBI RIMBA JAMUR",
+      luna: "🌌 OBSERVATORIUM KOSMIK NEBULA",
+    };
+    const kickerEl = this.root.querySelector<HTMLElement>("#bk-char-stage-kicker");
+    if (kickerEl) {
+      kickerEl.textContent = `${stageNames[char.id] || "PILIH PEMBALAP"} · GESER KAMERA ◀ ▶`;
+    }
+    this.personaCardEl.style.borderColor = accent;
+    this.personaIcoEl.style.borderColor = accent;
+    this.personaIcoEl.textContent = char.icon;
+    this.personaNameEl.textContent = char.name;
+    this.personaStyleEl.textContent = char.personality.styleLabel;
+    this.personaStyleEl.style.color = accent;
+    this.personaEpithetEl.textContent = char.personality.epithet;
+    this.personaQuoteEl.textContent = `“${customQuote || char.personality.introQuote}”`;
+    this.personaCardEl.classList.remove("pop");
+    void this.personaCardEl.offsetWidth;
+    this.personaCardEl.classList.add("pop");
+  }
+
+  public showCharacterBark(
+    char: CharacterDef,
+    text: string,
+    opts?: { isRival?: boolean; duration?: number; priority?: boolean }
+  ) {
+    if (!opts?.priority && this.barkLockTimer > 0) return;
+    const accent = `#${char.accentHex.toString(16).padStart(6, "0")}`;
+    this.barkEl.style.borderColor = accent;
+    this.barkAvatarEl.style.borderColor = accent;
+    this.barkAvatarEl.textContent = char.icon;
+    this.barkNameEl.textContent = char.name;
+    this.barkNameEl.style.color = accent;
+    this.barkTagEl.classList.toggle("bk-hidden", !opts?.isRival);
+    this.barkTextEl.textContent = `“${text}”`;
+    this.barkEl.classList.remove("show");
+    void this.barkEl.offsetWidth;
+    this.barkEl.classList.add("show");
+    this.barkTimer = opts?.duration ?? 2.15;
+    this.barkLockTimer = opts?.priority ? 1.15 : 2.55;
+  }
+
+  public hideCharacterBark() {
+    this.barkTimer = 0;
+    this.barkLockTimer = 0;
+    this.barkEl.classList.remove("show");
   }
 
   public showToast(msg: string, duration = 1.4, color = "#0ea5e9") {
@@ -652,17 +1575,17 @@ export class BekicotUI {
     this.lightningFlashEl.style.opacity = String(Math.min(0.75, Math.max(0.2, strength)));
   }
 
-  public updateHUD(
-    player: KartState,
-    racers: KartState[],
-    totalLaps: number,
-    raceTime: number,
-    chargeT3: number,
-    dt: number
-  ) {
+  public tickOverlay(dt: number) {
     if (this.toastTimer > 0) {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
       if (this.toastTimer <= 0) this.toastEl.style.opacity = "0";
+    }
+    if (this.barkLockTimer > 0) {
+      this.barkLockTimer = Math.max(0, this.barkLockTimer - dt);
+    }
+    if (this.barkTimer > 0) {
+      this.barkTimer = Math.max(0, this.barkTimer - dt);
+      if (this.barkTimer <= 0) this.barkEl.classList.remove("show");
     }
     if (this.lapBannerTimer > 0) {
       this.lapBannerTimer = Math.max(0, this.lapBannerTimer - dt);
@@ -672,6 +1595,16 @@ export class BekicotUI {
       this.lightningFlashTimer = Math.max(0, this.lightningFlashTimer - dt);
       this.lightningFlashEl.style.opacity = String(Math.max(0, (this.lightningFlashTimer / 0.34) * 0.58));
     }
+  }
+
+  public updateHUD(
+    player: KartState,
+    racers: KartState[],
+    totalLaps: number,
+    raceTime: number,
+    chargeT3: number,
+    dt: number
+  ) {
 
     const c = this.hudCache;
     const dispLap = Math.min(totalLaps, player.lap);
@@ -712,6 +1645,10 @@ export class BekicotUI {
       this.boostVignetteEl.classList.toggle("active", boostingNow);
     }
 
+    const useGpHints = this.inputMode === "gamepad" && this.gpConnected;
+    const itemBtnLbl = useGpHints ? this.gpLabels.item : "E";
+    const driftBtnLbl = useGpHints ? this.gpLabels.drift : "SPASI";
+
     let itemIcon = "—";
     let itemName = "ITEM KOSONG";
     let itemCharges = "";
@@ -719,12 +1656,18 @@ export class BekicotUI {
     if (player.roulette > 0) {
       const pick = ALL_ITEMS[Math.floor(performance.now() / 75) % ALL_ITEMS.length];
       itemIcon = ITEM_META[pick].icon;
-      itemName = player.roulette < 1.65 ? "E · STOP ACAK!" : "ACAK ITEM...";
+      itemName = player.roulette < 1.65 ? `${itemBtnLbl} · STOP ACAK!` : "ACAK ITEM...";
       itemClass = "rolling";
     } else if (player.item) {
       const meta = ITEM_META[player.item];
       itemIcon = meta.icon;
-      itemName = meta.hint ? meta.hint : `E · ${meta.name}`;
+      if (player.item === "tnt") {
+        itemName = useGpHints
+          ? `${this.gpLabels.item} Lempar · ${this.gpLabels.tntDrop} Taruh`
+          : meta.hint || `E · ${meta.name}`;
+      } else {
+        itemName = `${itemBtnLbl} · ${meta.name}`;
+      }
       if (player.item === "boost3" && player.itemCharges > 0) {
         itemCharges = `×${player.itemCharges}`;
       }
@@ -745,7 +1688,7 @@ export class BekicotUI {
 
     let boostW = "0%";
     let boostBg = "";
-    let boostLbl = "DRIFT (SPASI)";
+    let boostLbl = `DRIFT (${driftBtnLbl})`;
     let boostCol = "#94a3b8";
     if (player.boostTime > 0) {
       boostW = `${Math.min(100, Math.round((player.boostTime / 1.8) * 100))}%`;
@@ -797,7 +1740,7 @@ export class BekicotUI {
     for (const r of racers) {
       if (r.isPlayer) continue;
       const p = this.worldToMap(r.pos.x, r.pos.z);
-      ctx.fillStyle = `#${r.char.chassisHex.toString(16).padStart(6, "0")}`;
+      ctx.fillStyle = `#${r.char.accentHex.toString(16).padStart(6, "0")}`;
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -863,6 +1806,15 @@ export class BekicotUI {
     badgeEl.classList.toggle("bk-hidden", !newRecord && !(cup?.isFinalRound && cup.playerWonCup));
     badgeEl.textContent = cup?.isFinalRound && cup.playerWonCup ? "🏆 PIALA KEJUARAAN DIRAIH!" : "✨ REKOR BARU!";
 
+    const quoteEl = this.root.querySelector<HTMLElement>("#bk-res-quote");
+    if (quoteEl && player) {
+      const accent = `#${player.char.accentHex.toString(16).padStart(6, "0")}`;
+      const won = rank === 1 || !!(cup?.isFinalRound && cup.playerWonCup);
+      const quote = pickCharacterBark(player.char, won ? "win" : "lose");
+      quoteEl.style.borderColor = accent;
+      quoteEl.innerHTML = `<span class="bk-rq-who" style="color:${accent}">${player.char.icon} ${player.char.name}:</span> “${quote}”`;
+    }
+
     const medals = ["🥇", "🥈", "🥉", "4️⃣"];
     rowsEl.innerHTML = sorted
       .map((r, idx) => {
@@ -871,7 +1823,7 @@ export class BekicotUI {
         return `
           <div class="bk-res-row ${r.isPlayer ? "is-player" : ""}">
             <span>${medals[idx] || idx + 1}</span>
-            <span>${r.char.icon} ${r.name}${r.isPlayer ? " (Kamu)" : ""}</span>
+            <span>${r.char.icon} ${r.name}${r.isPlayer ? " (Kamu)" : ""} <small class="bk-res-veh">${r.vehicle.icon} ${r.vehicle.name}</small></span>
             <span class="bk-res-best">${bestText}</span>
             <span class="bk-res-time">${timeText}</span>
           </div>`;
@@ -893,13 +1845,14 @@ export class BekicotUI {
         .join("");
       nextBtn.classList.toggle("bk-hidden", cup.isFinalRound);
       againBtn.classList.toggle("bk-hidden", !cup.isFinalRound);
-      againBtn.textContent = "↻ Ulangi Kejuaraan (R)";
+      this.isCupFinalResult = cup.isFinalRound;
     } else {
       cupWrap.classList.add("bk-hidden");
       nextBtn.classList.add("bk-hidden");
       againBtn.classList.remove("bk-hidden");
-      againBtn.textContent = "↻ Balapan Lagi (R)";
+      this.isCupFinalResult = false;
     }
+    this.refreshInputPrompts();
 
     // Confetti celebration on win!
     if (rank === 1 || (cup?.isFinalRound && cup.playerWonCup)) {
@@ -923,6 +1876,10 @@ export class BekicotUI {
   }
 
   public dispose() {
+    if (this.onPointerClearFocus) {
+      this.root.removeEventListener("pointerdown", this.onPointerClearFocus);
+      this.onPointerClearFocus = null;
+    }
     this.root.remove();
     this.styleEl.remove();
   }
@@ -968,7 +1925,7 @@ const UI_CSS = `
 }
 .bk-load-text { font-size: 13px; color: #cbd5e1; font-weight: 600; }
 
-/* MENU */
+/* MULTI-STEP CONSOLE MENU */
 .bk-overlay {
   position: absolute;
   inset: 0;
@@ -976,10 +1933,218 @@ const UI_CSS = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 18px 24px 22px;
-  background: linear-gradient(108deg, rgba(6, 18, 36, 0.52) 0%, rgba(6, 18, 36, 0.06) 45%, rgba(6, 18, 36, 0.62) 100%);
+  padding: 16px 22px 18px;
+  background: linear-gradient(180deg, rgba(6, 14, 30, 0.38) 0%, rgba(6, 14, 30, 0.02) 34%, rgba(6, 14, 30, 0.10) 64%, rgba(6, 14, 30, 0.72) 100%);
 }
-.bk-menu-top-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.bk-overlay[data-step="character"],
+.bk-overlay[data-step="vehicle"] {
+  background: linear-gradient(180deg, rgba(6, 12, 26, 0.30) 0%, rgba(6, 12, 26, 0.0) 28%, rgba(6, 12, 26, 0.0) 64%, rgba(6, 12, 26, 0.74) 100%);
+}
+.bk-menu-top-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; z-index: 5; }
+.bk-top-left { display: flex; align-items: center; gap: 8px; }
+.bk-step-crumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(10, 18, 36, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 5px 10px;
+  border-radius: 999px;
+}
+.bk-crumb {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-weight: 800;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.bk-crumb span {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+}
+.bk-crumb.active { color: #fef08a; background: rgba(251, 191, 36, 0.18); }
+.bk-crumb.active span { background: #fbbf24; color: #0f172a; }
+.bk-crumb.done { color: #86efac; }
+.bk-crumb.done span { background: #22c55e; color: #052e16; }
+.bk-crumb-sep { font-style: normal; color: #475569; font-weight: 900; }
+
+.bk-step { flex: 1; display: flex; min-height: 0; position: relative; }
+
+/* STEP 1: HOME SCREEN */
+.bk-home-shell { justify-content: space-between; align-items: flex-end; gap: 22px; }
+.bk-home-brand { flex: 1 1 260px; max-width: 440px; padding-bottom: 6px; }
+.bk-home-sub { margin: 8px 0 12px; font-size: 13.5px; line-height: 1.48; color: #e2e8f0; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.58); }
+.bk-home-loadout {
+  display: inline-block;
+  background: rgba(10, 18, 36, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #e0f2fe;
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.bk-home-card {
+  width: min(370px, 46vw);
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(10, 18, 36, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 20px;
+  padding: 15px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
+}
+.bk-hero-mode-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 14px 15px;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  transition: transform 140ms ease, filter 140ms ease;
+}
+.bk-hero-mode-btn:hover { transform: translateY(-2px); filter: brightness(1.08); }
+.bk-hero-arcade {
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+  border-color: rgba(254, 240, 138, 0.45);
+  box-shadow: 0 10px 26px rgba(239, 68, 68, 0.34);
+}
+.bk-hero-cup {
+  background: linear-gradient(135deg, #0284c7, #4f46e5);
+  border-color: rgba(186, 230, 253, 0.40);
+  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.32);
+}
+.bk-hm-ico { font-size: 28px; line-height: 1; }
+.bk-hm-text { flex: 1; }
+.bk-hm-text b { display: block; font-size: 16px; font-weight: 900; letter-spacing: 0.4px; }
+.bk-hm-text small { display: block; font-size: 11px; opacity: 0.90; margin-top: 2px; }
+.bk-hm-arr { font-size: 16px; opacity: 0.85; font-weight: 900; }
+.bk-home-sub-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bk-home-sub-actions .bk-btn-ghost { margin-top: 0; padding: 9px 10px; font-size: 12.5px; }
+
+/* STEP 2 & 3: CTR CHARACTER & VEHICLE CAROUSEL */
+.bk-carousel-step { flex-direction: column; justify-content: space-between; align-items: stretch; }
+.bk-stage-banner { text-align: center; margin-top: 4px; pointer-events: none; }
+.bk-stage-kicker {
+  display: inline-block;
+  background: rgba(10, 18, 36, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 5px 15px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1.8px;
+  color: #fde68a;
+}
+.bk-arrow-btn {
+  position: absolute;
+  top: 42%;
+  transform: translateY(-50%);
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  background: rgba(10, 18, 36, 0.80);
+  color: #f8fafc;
+  font-size: 22px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  transition: transform 130ms ease, background 130ms ease, border-color 130ms ease;
+  z-index: 6;
+}
+.bk-arrow-btn:hover { background: rgba(30, 41, 59, 0.96); border-color: #fbbf24; transform: translateY(-50%) scale(1.08); }
+.bk-arrow-left { left: 6px; }
+.bk-arrow-right { right: 6px; }
+
+/* BOTTOM CONSOLE DOCK (Steps 2, 3, 4) */
+.bk-dock {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(320px, 1.15fr);
+  align-items: end;
+  gap: 14px;
+  width: 100%;
+  margin-top: auto;
+}
+.bk-dock-card {
+  margin: 0 !important;
+  padding: 11px 13px;
+  border-radius: 15px;
+  background: rgba(10, 18, 36, 0.88);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+}
+.bk-dock-right {
+  background: rgba(10, 18, 36, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 15px;
+  padding: 10px 12px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+}
+.bk-inline-stats { margin-top: 7px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.bk-step-nav { display: grid; grid-template-columns: auto 1fr; gap: 8px; margin-top: 8px; }
+.bk-nav-back { margin-top: 0 !important; width: auto !important; padding: 10px 13px !important; font-size: 12.5px !important; white-space: nowrap; }
+.bk-nav-next { margin-top: 0 !important; padding: 10px 14px !important; font-size: 13.5px !important; }
+
+.bk-veh-info-card { border-color: rgba(56, 189, 248, 0.45); transition: border-color 180ms ease; }
+.bk-veh-chip-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.bk-veh-driver-chip, .bk-track-loadout-chip {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.bk-track-loadout-chip { margin-bottom: 6px; }
+.bk-veh-special-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid #fbbf24;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  text-transform: uppercase;
+}
+.bk-veh-ico-box { border-color: #38bdf8; }
+.bk-combo-mini-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; font-size: 11.5px; font-weight: 800; color: #fde68a; }
+.bk-combo-mini-head small { color: #94a3b8; font-weight: 600; font-size: 10px; }
+
+.bk-track-step { align-items: flex-end; }
+.bk-track-dock { grid-template-columns: 1.35fr 1fr; }
+.bk-track-sub { margin-top: 6px; font-size: 11.5px; color: #cbd5e1; font-weight: 600; }
+.bk-settings-card { width: min(440px, 100%); }
+.bk-settings-vol { flex-direction: column; gap: 10px; margin: 14px 0 8px; }
+
+@media (max-width: 780px) {
+  .bk-home-shell { flex-direction: column; align-items: stretch; }
+  .bk-home-card { width: 100%; }
+  .bk-dock, .bk-track-dock { grid-template-columns: 1fr; gap: 8px; }
+  .bk-arrow-btn { width: 42px; height: 42px; font-size: 18px; top: 34%; }
+}
 .bk-badge-track {
   background: rgba(12, 20, 38, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -1002,56 +2167,187 @@ const UI_CSS = `
   cursor: pointer;
 }
 .bk-icon-pill:hover { background: rgba(30, 41, 59, 0.94); }
+.bk-gp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(74, 222, 128, 0.52);
+  background: rgba(6, 78, 59, 0.78);
+  color: #bbf7d0;
+}
+.bk-gp-pill:hover { background: rgba(6, 95, 70, 0.92); }
+.bk-gp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 8px #4ade80;
+}
+.bk-gp-menu-hint {
+  margin-top: 8px;
+  display: inline-block;
+  background: rgba(15, 23, 42, 0.80);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  color: #d1fae5;
+  padding: 6px 12px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.bk-gp-focus {
+  outline: 2.5px solid #fbbf24 !important;
+  outline-offset: 3px;
+  border-radius: 12px;
+  box-shadow: 0 0 0 5px rgba(251, 191, 36, 0.24), 0 0 18px rgba(251, 191, 36, 0.32) !important;
+}
 
-.bk-menu-shell { display: flex; justify-content: space-between; align-items: flex-end; gap: 22px; flex-wrap: wrap; }
-.bk-menu-left { max-width: 410px; padding-bottom: 8px; }
+.bk-menu-shell { display: flex; justify-content: space-between; align-items: flex-end; gap: 18px; flex-wrap: nowrap; min-height: 0; }
+.bk-menu-left { flex: 1 1 220px; min-width: 0; max-width: 390px; padding-bottom: 6px; }
 .bk-logo-kicker { font-size: 11px; letter-spacing: 2px; font-weight: 800; color: #38bdf8; margin-bottom: 5px; }
-.bk-logo { margin: 0; font-size: clamp(36px, 4.8vw, 56px); line-height: 0.96; font-weight: 900; letter-spacing: -1px; text-shadow: 0 6px 24px rgba(0, 0, 0, 0.48); }
+.bk-logo { margin: 0; font-size: clamp(30px, 4.4vw, 54px); line-height: 0.96; font-weight: 900; letter-spacing: -1px; text-shadow: 0 6px 24px rgba(0, 0, 0, 0.48); }
 .bk-logo em { font-style: normal; color: #fbbf24; }
-.bk-lead { margin: 10px 0 14px; font-size: 13.5px; line-height: 1.48; color: #e2e8f0; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.52); }
+.bk-persona-card {
+  margin: 10px 0 11px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: rgba(10, 18, 36, 0.84);
+  border: 1.5px solid #ef4444;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+}
+.bk-persona-card.pop { animation: bk-pop-in 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+.bk-persona-head { display: flex; align-items: center; gap: 9px; margin-bottom: 5px; }
+.bk-persona-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1.5px solid #ef4444;
+  flex-shrink: 0;
+}
+.bk-persona-top { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+.bk-persona-name { font-size: 14px; font-weight: 900; color: #f8fafc; }
+.bk-persona-style { font-size: 10px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; }
+.bk-persona-epithet { font-size: 11px; color: #cbd5e1; font-weight: 600; }
+.bk-persona-quote { font-size: 12px; line-height: 1.38; color: #f1f5f9; font-style: italic; }
+
+@keyframes bk-pop-in {
+  0% { opacity: 0.45; transform: translateY(5px) scale(0.97); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.bk-bark {
+  position: absolute;
+  bottom: 58px;
+  left: 16px;
+  max-width: min(350px, 56vw);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 13px 8px 9px;
+  border-radius: 14px;
+  background: rgba(10, 18, 36, 0.90);
+  border: 2px solid #ef4444;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  opacity: 0;
+  transform: translateX(-18px) scale(0.95);
+  transition: opacity 160ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.bk-bark.show { opacity: 1; transform: translateX(0) scale(1); }
+.bk-bark-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 2px solid #ef4444;
+  flex-shrink: 0;
+}
+.bk-bark-body { min-width: 0; }
+.bk-bark-head { display: flex; align-items: center; gap: 6px; margin-bottom: 1px; }
+.bk-bark-name { font-size: 11px; font-weight: 900; letter-spacing: 0.7px; text-transform: uppercase; }
+.bk-bark-tag {
+  font-size: 9px;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: rgba(239, 68, 68, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+.bk-bark-text { font-size: 13px; font-weight: 800; color: #f8fafc; line-height: 1.25; }
+
+.bk-res-quote {
+  margin: 4px 0 10px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: rgba(30, 41, 59, 0.78);
+  border-left: 3.5px solid #fbbf24;
+  font-size: 13px;
+  color: #f1f5f9;
+  font-style: italic;
+  text-align: left;
+}
+.bk-rq-who { font-style: normal; font-weight: 900; margin-right: 4px; }
 .bk-record-pill {
   display: inline-block;
   background: rgba(15, 23, 42, 0.80);
   border: 1px solid rgba(251, 191, 36, 0.42);
   color: #fde68a;
-  padding: 7px 13px;
+  padding: 6px 12px;
   border-radius: 12px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .bk-menu-card {
-  width: min(504px, 100%);
+  width: min(492px, 55vw);
+  flex: 0 0 auto;
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
   background: rgba(11, 20, 38, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 18px;
-  padding: 14px 15px;
+  padding: 11px 13px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
-.bk-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+@media (max-width: 760px) {
+  .bk-menu-shell { flex-direction: column; align-items: stretch; gap: 10px; }
+  .bk-menu-left { max-width: 100%; padding-bottom: 0; }
+  .bk-persona-quote { display: none; }
+  .bk-menu-card { width: 100%; max-height: calc(100vh - 150px); }
+}
+.bk-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
 .bk-mode-btn {
   text-align: left;
-  padding: 8px 11px;
-  border-radius: 11px;
+  padding: 6px 10px;
+  border-radius: 10px;
   background: rgba(30, 41, 59, 0.68);
   border: 2px solid rgba(255, 255, 255, 0.08);
   color: #f8fafc;
   font-weight: 800;
-  font-size: 13px;
+  font-size: 12.5px;
   cursor: pointer;
 }
-.bk-mode-btn small { display: block; font-size: 10.5px; font-weight: 500; color: #94a3b8; margin-top: 1px; }
+.bk-mode-btn small { display: block; font-size: 10px; font-weight: 500; color: #94a3b8; margin-top: 1px; }
 .bk-mode-btn.active { border-color: #fbbf24; background: rgba(251, 191, 36, 0.16); }
 
-.bk-section-title { font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.4px; color: #94a3b8; font-weight: 800; margin-bottom: 6px; }
+.bk-section-title { font-size: 10px; text-transform: uppercase; letter-spacing: 1.3px; color: #94a3b8; font-weight: 800; margin-bottom: 5px; }
 .bk-track-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .bk-track-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 7px 4px;
-  border-radius: 10px;
+  padding: 5px 3px;
+  border-radius: 9px;
   background: rgba(30, 41, 59, 0.66);
   border: 2px solid rgba(255, 255, 255, 0.08);
   color: #e2e8f0;
@@ -1059,40 +2355,100 @@ const UI_CSS = `
 }
 .bk-track-btn:hover { background: rgba(51, 65, 85, 0.8); }
 .bk-track-btn.active { border-color: #38bdf8; background: rgba(56, 189, 248, 0.18); color: #fff; }
-.bk-track-ico { font-size: 18px; }
-.bk-track-nm { font-size: 10.5px; font-weight: 800; text-align: center; line-height: 1.15; }
+.bk-track-ico { font-size: 16px; }
+.bk-track-nm { font-size: 10px; font-weight: 800; text-align: center; line-height: 1.15; }
 
 .bk-cup-info {
   background: rgba(251, 191, 36, 0.12);
   border: 1px solid rgba(251, 191, 36, 0.35);
   border-radius: 10px;
-  padding: 8px 11px;
-  font-size: 12px;
+  padding: 7px 10px;
+  font-size: 11.5px;
 }
 .bk-cup-info b { display: block; color: #fde047; margin-bottom: 2px; }
-.bk-cup-info span { color: #e2e8f0; font-size: 11px; }
+.bk-cup-info span { color: #e2e8f0; font-size: 10.5px; }
 
-.bk-char-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-.bk-char-card {
-  text-align: left;
-  background: rgba(30, 41, 59, 0.65);
+.bk-pick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+#bk-veh-grid { grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.bk-pick-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 4px;
+  border-radius: 9px;
+  background: rgba(30, 41, 59, 0.66);
   border: 2px solid rgba(255, 255, 255, 0.08);
-  border-radius: 11px;
-  padding: 8px 9px;
   color: #f8fafc;
   cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
 }
-.bk-char-card:hover { background: rgba(51, 65, 85, 0.78); }
-.bk-char-card.active { border-color: #fbbf24; background: rgba(251, 191, 36, 0.15); }
-.bk-char-head { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
-.bk-char-icon { font-size: 20px; }
-.bk-char-name { font-weight: 800; font-size: 12.5px; }
-.bk-char-tag { font-size: 10px; color: #cbd5e1; line-height: 1.2; }
+.bk-pick-card:hover { background: rgba(51, 65, 85, 0.80); }
+.bk-char-card.active { border-color: #fbbf24; background: rgba(251, 191, 36, 0.16); }
+.bk-veh-card.active { border-color: #38bdf8; background: rgba(56, 189, 248, 0.18); }
+.bk-special-card {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: linear-gradient(155deg, rgba(46, 36, 16, 0.72), rgba(15, 23, 42, 0.84));
+}
+.bk-special-card[data-veh="roket"] {
+  border-color: rgba(34, 211, 238, 0.45);
+  background: linear-gradient(155deg, rgba(12, 42, 64, 0.74), rgba(15, 23, 42, 0.84));
+}
+.bk-special-card.active {
+  border-color: #fbbf24;
+  background: linear-gradient(155deg, rgba(251, 191, 36, 0.28), rgba(30, 41, 59, 0.88));
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.30);
+}
+.bk-special-card[data-veh="roket"].active {
+  border-color: #22d3ee;
+  background: linear-gradient(155deg, rgba(34, 211, 238, 0.28), rgba(15, 23, 42, 0.90));
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.34);
+}
+.bk-sp-pill {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 7.5px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  color: #fde047;
+  background: rgba(10, 16, 30, 0.85);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  padding: 0.5px 4px;
+  border-radius: 99px;
+  line-height: 1.3;
+}
+.bk-special-card[data-veh="roket"] .bk-sp-pill {
+  color: #67e8f9;
+  border-color: rgba(34, 211, 238, 0.65);
+}
+.bk-pick-ico { font-size: 17px; line-height: 1.1; }
+.bk-pick-nm { font-weight: 800; font-size: 10.5px; text-align: center; line-height: 1.15; }
+.bk-pick-trait { font-size: 9px; color: #94a3b8; font-weight: 600; text-align: center; }
+.bk-char-card.active .bk-pick-trait { color: #fde68a; }
+.bk-veh-card.active .bk-pick-trait { color: #bae6fd; }
+
+.bk-combo-summary {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.bk-combo-title { font-size: 11.5px; font-weight: 800; color: #f8fafc; }
+.bk-combo-desc { font-size: 10px; color: #94a3b8; margin-top: 2px; }
+.bk-combo-stats { gap: 3px; }
 .bk-stats { display: flex; flex-direction: column; gap: 2.5px; }
 .bk-stat-row { display: flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; color: #94a3b8; }
 .bk-stat-row span { width: 22px; }
-.bk-bar-track { flex: 1; height: 4.5px; background: rgba(255, 255, 255, 0.12); border-radius: 99px; overflow: hidden; }
-.bk-bar-fill { height: 100%; border-radius: 99px; }
+.bk-bar-track { flex: 1; height: 5px; background: rgba(255, 255, 255, 0.12); border-radius: 99px; overflow: hidden; }
+.bk-bar-fill { height: 100%; border-radius: 99px; transition: width 180ms ease; }
+.bk-res-veh { font-size: 10.5px; color: #94a3b8; font-weight: 600; margin-left: 4px; }
 
 .bk-row-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .bk-diff-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
@@ -1319,6 +2675,8 @@ const UI_CSS = `
   opacity: 0;
   transition: opacity 140ms ease;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+  z-index: 55;
+  pointer-events: none;
 }
 .bk-countdown {
   position: absolute;
@@ -1409,7 +2767,7 @@ const UI_CSS = `
 .bk-res-row.is-player { border: 1.5px solid #fbbf24; background: rgba(251, 191, 36, 0.16); font-weight: 800; }
 .bk-res-best { font-size: 10.5px; color: #94a3b8; }
 .bk-res-time { font-variant-numeric: tabular-nums; font-weight: 800; color: #38bdf8; }
-.bk-help-card { text-align: left; }
+.bk-help-card { text-align: left; max-height: 86vh; overflow-y: auto; }
 .bk-help-card ul { padding-left: 18px; line-height: 1.55; font-size: 13.5px; color: #e2e8f0; margin: 10px 0 14px; }
 .bk-help-card li { margin-bottom: 7px; }
 

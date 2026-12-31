@@ -3,7 +3,7 @@
 // 4-gear shifter kart combustion engine with exhaust saturation & decel crackles, dual-formant tire screech,
 // ice scrape, off-road gravel crunch, speed wind rush, biome ambience, and layered physical foley SFX!
 
-import { TrackId } from "../Scripts/BekicotConfig";
+import { CharacterId, CharacterMood, TrackId } from "../Scripts/BekicotConfig";
 
 function createSaturationCurve(drive = 2.6): Float32Array<ArrayBuffer> {
   const n = 1024;
@@ -109,6 +109,7 @@ export class BekicotAudioEngine {
   private volume = 0.8;
   private prevGas = 0;
   private lastPopTime = 0;
+  private lastVoiceTime = 0;
 
   public init() {
     if (this.ctx) {
@@ -1980,6 +1981,169 @@ export class BekicotAudioEngine {
       this.connectOutput(cg, 0.5);
       crowd.start(t + 0.15);
       crowd.stop(t + 2.55);
+    }
+  }
+
+  // CTR-Style Dual-Formant Procedural Character Vocalizer (each character has a unique voice timbre!)
+  private playFormantSyllable(
+    t0: number,
+    dur: number,
+    f0Start: number,
+    f0End: number,
+    f1: number,
+    f2: number,
+    gainPeak: number,
+    wave: OscillatorType = "sawtooth",
+    growlHz = 0,
+    chimeFreq = 0
+  ) {
+    if (!this.ctx || !this.masterGain) return;
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    osc.type = wave;
+    osc.frequency.setValueAtTime(Math.max(40, f0Start), t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(40, f0End), t0 + dur);
+
+    // Optional gruff pirate growl FM vibrato
+    if (growlHz > 0) {
+      const lfo = ctx.createOscillator();
+      lfo.type = "sine";
+      lfo.frequency.value = growlHz;
+      const lg = ctx.createGain();
+      lg.gain.value = f0Start * 0.14;
+      lfo.connect(lg);
+      lg.connect(osc.frequency);
+      lfo.start(t0);
+      lfo.stop(t0 + dur + 0.04);
+    }
+
+    const bp1 = ctx.createBiquadFilter();
+    bp1.type = "bandpass";
+    bp1.frequency.setValueAtTime(f1, t0);
+    bp1.Q.value = 4.2;
+
+    const bp2 = ctx.createBiquadFilter();
+    bp2.type = "bandpass";
+    bp2.frequency.setValueAtTime(f2, t0);
+    bp2.Q.value = 5.0;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.001, t0);
+    env.gain.linearRampToValueAtTime(gainPeak, t0 + Math.min(0.024, dur * 0.25));
+    env.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+
+    const g1 = ctx.createGain();
+    g1.gain.value = 0.72;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.48;
+
+    osc.connect(bp1);
+    osc.connect(bp2);
+    bp1.connect(g1);
+    bp2.connect(g2);
+    g1.connect(env);
+    g2.connect(env);
+    this.connectOutput(env, 0.36);
+
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.04);
+
+    // Sparkling astro overtone bell for Luna!
+    if (chimeFreq > 0) {
+      const ch = ctx.createOscillator();
+      ch.type = "sine";
+      ch.frequency.setValueAtTime(chimeFreq, t0);
+      ch.frequency.exponentialRampToValueAtTime(chimeFreq * 1.25, t0 + dur);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.001, t0);
+      cg.gain.linearRampToValueAtTime(gainPeak * 0.32, t0 + 0.015);
+      cg.gain.exponentialRampToValueAtTime(0.001, t0 + dur + 0.06);
+      ch.connect(cg);
+      this.connectOutput(cg, 0.45);
+      ch.start(t0);
+      ch.stop(t0 + dur + 0.08);
+    }
+  }
+
+  public playCharacterVoice(charId: CharacterId, mood: CharacterMood, volumeScale = 1.0) {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const isPriority = mood === "select" || mood === "win" || mood === "lose" || mood === "startBoost";
+    if (!isPriority && t - this.lastVoiceTime < 0.75) return;
+    this.lastVoiceTime = t;
+
+    const v = 0.16 * Math.max(0.3, Math.min(1.2, volumeScale));
+
+    if (charId === "turbo") {
+      // Bright enthusiastic hero tenor ("Wa-hoo!" / "Oh-oh!")
+      if (mood === "hit" || mood === "lose") {
+        this.playFormantSyllable(t, 0.11, 390, 310, 520, 1100, v * 0.9, "sawtooth");
+        this.playFormantSyllable(t + 0.11, 0.16, 300, 210, 440, 920, v * 0.95, "sawtooth");
+      } else if (mood === "win") {
+        this.playFormantSyllable(t, 0.10, 340, 440, 620, 1280, v, "sawtooth");
+        this.playFormantSyllable(t + 0.10, 0.11, 440, 540, 740, 1480, v * 1.05, "sawtooth");
+        this.playFormantSyllable(t + 0.21, 0.24, 520, 640, 460, 1180, v * 1.1, "sawtooth");
+      } else {
+        this.playFormantSyllable(t, 0.09, 320, 420, 420, 980, v * 0.95, "sawtooth");
+        this.playFormantSyllable(t + 0.085, 0.18, 430, 580, 720, 1420, v * 1.05, "sawtooth");
+      }
+    } else if (charId === "karang") {
+      // Deep gruff booming pirate baritone ("HO-HO-HAR!" / "GRRR-ARGH!")
+      if (mood === "hit" || mood === "lose") {
+        this.playFormantSyllable(t, 0.15, 165, 118, 560, 1080, v * 1.15, "sawtooth", 34);
+        this.playFormantSyllable(t + 0.14, 0.20, 132, 92, 640, 1140, v * 1.15, "sawtooth", 28);
+      } else if (mood === "win" || mood === "taunt" || mood === "select" || mood === "startBoost") {
+        // Iconic 3-syllable hearty pirate belly laugh: HO-HO-HAR!
+        this.playFormantSyllable(t, 0.10, 142, 132, 460, 880, v * 1.15, "sawtooth", 30);
+        this.playFormantSyllable(t + 0.11, 0.10, 152, 138, 480, 920, v * 1.15, "sawtooth", 30);
+        this.playFormantSyllable(t + 0.22, 0.22, 168, 126, 700, 1220, v * 1.25, "sawtooth", 34);
+      } else {
+        this.playFormantSyllable(t, 0.11, 145, 178, 540, 1040, v * 1.15, "sawtooth", 32);
+        this.playFormantSyllable(t + 0.11, 0.18, 172, 136, 680, 1180, v * 1.2, "sawtooth", 34);
+      }
+    } else if (charId === "kiko") {
+      // Crisp disciplined martial shinobi kiai ("HI-YAH!" / "Tch!") + subtle blade/wind swish!
+      if (this.noiseBuf) {
+        const sw = this.ctx.createBufferSource();
+        sw.buffer = this.noiseBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(2400, t);
+        bp.frequency.exponentialRampToValueAtTime(920, t + 0.14);
+        bp.Q.value = 3.2;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.001, t);
+        sg.gain.linearRampToValueAtTime(v * 0.45, t + 0.02);
+        sg.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        sw.connect(bp);
+        bp.connect(sg);
+        this.connectOutput(sg, 0.35);
+        sw.start(t);
+        sw.stop(t + 0.17);
+      }
+      if (mood === "hit" || mood === "lose") {
+        this.playFormantSyllable(t, 0.10, 310, 225, 360, 1850, v * 0.9, "triangle");
+      } else if (mood === "taunt" || mood === "select") {
+        this.playFormantSyllable(t, 0.08, 285, 255, 420, 1350, v * 0.85, "sawtooth");
+        this.playFormantSyllable(t + 0.09, 0.13, 330, 415, 680, 1650, v * 0.95, "sawtooth");
+      } else {
+        // Sharp martial "HI-YAH!"
+        this.playFormantSyllable(t, 0.075, 310, 410, 340, 2250, v * 0.95, "sawtooth");
+        this.playFormantSyllable(t + 0.07, 0.15, 430, 355, 740, 1320, v * 1.05, "sawtooth");
+      }
+    } else {
+      // Luna: Bubbly sparkling cosmic astro chirp ("Wi-hii~!" / "Waaa~!") + crystal chime overtones!
+      if (mood === "hit" || mood === "lose") {
+        this.playFormantSyllable(t, 0.14, 680, 440, 560, 1950, v * 0.9, "triangle", 0, 1180);
+        this.playFormantSyllable(t + 0.13, 0.18, 460, 320, 420, 1320, v * 0.9, "triangle");
+      } else if (mood === "win") {
+        this.playFormantSyllable(t, 0.09, 540, 680, 460, 2250, v * 0.95, "triangle", 0, 1320);
+        this.playFormantSyllable(t + 0.09, 0.10, 680, 820, 440, 2450, v * 1.0, "triangle", 0, 1660);
+        this.playFormantSyllable(t + 0.19, 0.22, 780, 960, 480, 2600, v * 1.05, "triangle", 0, 2093);
+      } else {
+        this.playFormantSyllable(t, 0.085, 520, 690, 440, 2200, v * 0.9, "triangle", 0, 1318);
+        this.playFormantSyllable(t + 0.08, 0.16, 660, 880, 420, 2500, v * 1.0, "triangle", 0, 1760);
+      }
     }
   }
 

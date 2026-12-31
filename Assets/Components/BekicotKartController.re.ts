@@ -1,6 +1,7 @@
 // Player Kart Controller Component (Inspector-tunable arcade physics + input adapter)
 import * as RE from "rogue-engine";
 import { DEFAULT_PHYSICS_TUNING, PhysicsTuning } from "../Scripts/BekicotConfig";
+import { GamepadSnapshot } from "../Scripts/BekicotGamepad";
 import { KartInput, KartState } from "../Scripts/BekicotKartPhysics";
 import { TouchInputState } from "../Scripts/BekicotUI";
 
@@ -76,17 +77,28 @@ export default class BekicotKartController extends RE.Component {
     return RE.Input.keyboard.getKeyPressed(code) || this.heldKeys.has(code);
   }
 
-  public readPlayerInput(touch?: TouchInputState): { input: KartInput; useItem: boolean; rearView: boolean } {
+  public readPlayerInput(
+    touch?: TouchInputState,
+    gamepad?: GamepadSnapshot | null
+  ): { input: KartInput; useItem: boolean; rearView: boolean } {
     const kb = RE.Input.keyboard;
     const left = this.keyHeld("KeyA") || this.keyHeld("ArrowLeft") || !!touch?.left;
     const right = this.keyHeld("KeyD") || this.keyHeld("ArrowRight") || !!touch?.right;
-    const brake = this.keyHeld("KeyS") || this.keyHeld("ArrowDown") || !!touch?.brake;
+    const kbBrake = this.keyHeld("KeyS") || this.keyHeld("ArrowDown") || !!touch?.brake;
     const gasKey = this.keyHeld("KeyW") || this.keyHeld("ArrowUp");
-    const gas = gasKey || (this.isCoarse && !brake);
-    const drift = this.keyHeld("Space") || this.keyHeld("ShiftLeft") || !!touch?.drift;
-    const rearView = this.keyHeld("KeyC") || this.keyHeld("KeyQ");
+    const kbGas = gasKey || (this.isCoarse && !kbBrake);
+    const kbDrift = this.keyHeld("Space") || this.keyHeld("ShiftLeft") || !!touch?.drift;
+    const kbRearView = this.keyHeld("KeyC") || this.keyHeld("KeyQ");
 
-    let useItem = kb.getKeyDown("KeyE") || kb.getKeyDown("KeyX") || this.queuedItemKey;
+    const gpOn = !!(gamepad && gamepad.connected);
+    const gpSteer = gpOn ? gamepad!.steer : 0;
+    const gpThrottle = gpOn ? gamepad!.throttle : 0;
+    const gpBrakeAmt = gpOn ? gamepad!.brakeAmt : 0;
+    const gpDrift = gpOn && gamepad!.drift;
+    const gpRearView = gpOn && gamepad!.rearView;
+    const gpUseItem = gpOn && gamepad!.useItemDown;
+
+    let useItem = kb.getKeyDown("KeyE") || kb.getKeyDown("KeyX") || this.queuedItemKey || gpUseItem;
     this.queuedItemKey = false;
     if (touch && touch.itemQueued) {
       useItem = true;
@@ -94,9 +106,19 @@ export default class BekicotKartController extends RE.Component {
     }
 
     // Crash Bekicot convention: steer +1 = RIGHT, -1 = LEFT
-    const steer = (right ? 1 : 0) - (left ? 1 : 0);
+    const kbSteer = (right ? 1 : 0) - (left ? 1 : 0);
+    const steer = kbSteer !== 0 ? kbSteer : gpSteer;
+    const analogSteer = kbSteer === 0 && gpOn && gamepad!.analogSteer;
+
+    const throttle = kbGas ? 1 : gpThrottle;
+    const brakeAmt = kbBrake ? 1 : gpBrakeAmt;
+    const gas = throttle > 0.12;
+    const brake = brakeAmt > 0.14;
+    const drift = kbDrift || gpDrift;
+    const rearView = kbRearView || gpRearView;
+
     return {
-      input: { steer, gas, brake, drift },
+      input: { steer, gas, brake, drift, throttle, brakeAmt, analogSteer },
       useItem,
       rearView,
     };

@@ -43,21 +43,28 @@ export function computeAIInput(
   const target = track.pts[ti];
   const gap0 = playerProgress - k.progress;
 
-  // 1. Apex corner-cutting line
+  // 1. Character-personalized apex corner-cutting & racing style!
+  const style = k.char.personality.animStyle;
   let laneTarget = k.aiLane * 0.45 + k.laneVar * 0.4;
+  if (style === "astro") {
+    // Luna: playful energetic lane flow!
+    laneTarget += Math.sin(k.progress * 0.14 + k.seed * 6) * 0.85;
+  }
   const tA = track.tangents[k.lastIdx];
   const tB = track.tangents[(k.lastIdx + 10) % N];
   // Cross product tA.x * tB.z - tA.z * tB.x > 0 means turning RIGHT (toward +normal!)
   const turnSign = tA.x * tB.z - tA.z * tB.x;
-  if (curveAhead > 0.18) {
-    laneTarget = Math.sign(turnSign || 0.01) * track.half * 0.42;
+  if (curveAhead > (style === "shinobi" ? 0.15 : 0.18)) {
+    const apexRatio = style === "shinobi" ? 0.48 : style === "pirate" ? 0.36 : 0.42;
+    laneTarget = Math.sign(turnSign || 0.01) * track.half * apexRatio;
   }
 
-  // 2. Target boost pads & active item crates
+  // 2. Target boost pads & active item crates (Luna & Turbo actively hunt pads!)
   if (!nearWall) {
+    const padLook = style === "astro" || style === "pro" ? 20 : 16;
     for (const p of track.pads) {
       const di = (p.idx - k.lastIdx + N) % N;
-      if (di >= 3 && di <= 16 && Math.abs(k.lateral) < track.half * 0.65) {
+      if (di >= 3 && di <= padLook && Math.abs(k.lateral) < track.half * 0.70) {
         laneTarget = 0;
         break;
       }
@@ -85,15 +92,16 @@ export function computeAIInput(
     if (chosenLat !== null) laneTarget = chosenLat;
   }
 
-  // 3. Aggressive side-by-side body check & blocking
+  // 3. Aggressive side-by-side body check & blocking (Kapten Karang loves to bully rivals!)
   if (!nearWall && racers.length > 1) {
+    const checkRadius = style === "pirate" ? 7.8 : 6.5;
     for (const r of racers) {
       if (r === k || r.finishTime !== null) continue;
       const gapR = r.progress - k.progress;
       if (Math.abs(gapR) < 3.5) {
         const dR = Math.hypot(r.pos.x - k.pos.x, r.pos.z - k.pos.z);
-        if (dR < 6.5 && Math.abs(r.lateral) < track.half - 2.2) {
-          const aggrStrength = Math.min(1, prof.aggr * diffCfg.aggrMul * 0.75);
+        if (dR < checkRadius && Math.abs(r.lateral) < track.half - 2.2) {
+          const aggrStrength = Math.min(1, prof.aggr * diffCfg.aggrMul * (style === "pirate" ? 0.90 : 0.75));
           laneTarget += (r.lateral - laneTarget) * aggrStrength;
           break;
         }

@@ -1,7 +1,7 @@
 // Semi-realistic PBR material enhancer, procedural 512px normal/roughness maps, HDR sky IBL & tracking sun shadows
 import * as RE from "rogue-engine";
 import * as THREE from "three";
-import { CharacterDef, QualityId, TrackDef } from "../Scripts/BekicotConfig";
+import { CharacterDef, QualityId, TrackDef, VehicleDef } from "../Scripts/BekicotConfig";
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -879,6 +879,57 @@ export default class RealisticEnvironment extends RE.Component {
     }
   }
 
+  public applyCustomAtmosphere(preset: {
+    skyZenith: number;
+    skyMid: number;
+    skyHorizon: number;
+    sunGlow: number;
+    sunColor: number;
+    sunIntensity: number;
+    sunDir: [number, number, number];
+    hemiSky: number;
+    hemiGround: number;
+    fogColor: number;
+    fogDensity: number;
+    showOcean?: boolean;
+  }) {
+    const scene = RE.Runtime.scene;
+    if (!scene) return;
+    this.setupLightingAndPBR();
+
+    this.sunOffset.set(preset.sunDir[0], preset.sunDir[1], preset.sunDir[2]);
+    this.sunIntensity = preset.sunIntensity;
+    this.fogDensity = preset.fogDensity;
+
+    if (this.sunLight) {
+      this.sunLight.color.setHex(preset.sunColor);
+      this.sunLight.intensity = preset.sunIntensity;
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(preset.hemiSky);
+      this.hemiLight.groundColor.setHex(preset.hemiGround);
+    }
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.setHex(preset.fogColor);
+      scene.fog.density = preset.fogDensity;
+    }
+    if (scene.background instanceof THREE.Color) {
+      scene.background.setHex(preset.skyMid);
+    } else {
+      scene.background = new THREE.Color(preset.skyMid);
+    }
+    if (this.skyMat) {
+      this.skyMat.uniforms.uZenith.value.setHex(preset.skyZenith);
+      this.skyMat.uniforms.uMidSky.value.setHex(preset.skyMid);
+      this.skyMat.uniforms.uHorizon.value.setHex(preset.skyHorizon);
+      this.skyMat.uniforms.uSunGlow.value.setHex(preset.sunGlow);
+      this.skyMat.uniforms.uSunDir.value.copy(this.sunOffset).normalize();
+    }
+    if (this.oceanObj) {
+      this.oceanObj.visible = !!preset.showOcean;
+    }
+  }
+
   public applyBiomeAtmosphere(def: TrackDef) {
     const scene = RE.Runtime.scene;
     if (!scene) return;
@@ -1239,10 +1290,10 @@ export default class RealisticEnvironment extends RE.Component {
     });
   }
 
-  // Preserve clean Blender Studio PBR materials & textures on our Pixar #7 Bekicot karts!
-  public applyCharacterAppearance(kartRoot: THREE.Object3D, charDef: CharacterDef) {
+  // Preserve clean Blender Studio PBR materials & textures on decoupled Character + Vehicle GLBs!
+  public applyCharacterAppearance(kartRoot: THREE.Object3D, _charDef: CharacterDef, vehicleDef: VehicleDef) {
     this.ensureCharacterTextures();
-    const isGhost = !!charDef.translucentGhost;
+    const isGhostVehicle = !!vehicleDef.translucentGhost;
 
     kartRoot.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
@@ -1250,10 +1301,10 @@ export default class RealisticEnvironment extends RE.Component {
 
       if (nm.startsWith("ExhaustFlame")) {
         if (obj.material instanceof THREE.ShaderMaterial && obj.material.uniforms?.uColor) {
-          obj.material.uniforms.uColor.value.setHex(charDef.flameHex);
+          obj.material.uniforms.uColor.value.setHex(vehicleDef.flameHex);
         } else {
           obj.material = new THREE.MeshBasicMaterial({
-            color: new THREE.Color(charDef.flameHex),
+            color: new THREE.Color(vehicleDef.flameHex),
             transparent: true,
             opacity: 0.9,
             blending: THREE.AdditiveBlending,
@@ -1270,7 +1321,6 @@ export default class RealisticEnvironment extends RE.Component {
           mat.map.anisotropy = 8;
           mat.map.needsUpdate = true;
         }
-        // Keep tire rubber authentically matte & realistic
         if (nm.includes("Tire")) {
           mat.roughness = 0.88;
           mat.metalness = 0.02;
@@ -1279,12 +1329,19 @@ export default class RealisticEnvironment extends RE.Component {
           mat.roughness = 0.06;
           mat.metalness = 0.0;
           mat.envMapIntensity = 0.85;
-        } else if (nm.includes("Shell") || nm.includes("Helmet") || nm.includes("KartNose") || nm.includes("KartChassis")) {
+        } else if (nm.includes("HoloVisor") || nm.includes("HoloCape")) {
+          mat.transparent = true;
+          mat.depthWrite = false;
+          mat.side = THREE.DoubleSide;
+          mat.envMapIntensity = 0.9;
+        } else if (nm.includes("Shell") || nm.includes("Helmet") || nm.includes("KartNose") || nm.includes("KartChassis") || nm.includes("HeadGear")) {
           mat.envMapIntensity = 0.65;
         } else {
           mat.envMapIntensity = 0.55;
         }
-        if (isGhost && !nm.includes("Eyeball")) {
+        // Apply Phantom GT's translucent sheen to the vehicle bodywork only (keeps driver opaque & crisp!)
+        const isVehicleBody = nm.includes("KartChassis") || nm.includes("KartNose") || nm.includes("KartBody");
+        if (isGhostVehicle && isVehicleBody) {
           mat.transparent = true;
           mat.opacity = 0.92;
         }
@@ -1292,7 +1349,8 @@ export default class RealisticEnvironment extends RE.Component {
       }
       const isMajorPart =
         nm.includes("KartChassis") || nm.includes("KartNose") || nm.includes("Shell") ||
-        nm.includes("Helmet") || nm.includes("Tire") || nm.includes("CarbonFrame") || nm.includes("Torso_Jacket");
+        nm.includes("Helmet") || nm.includes("HeadGear") || nm.includes("TorsoOutfit") ||
+        nm.includes("Tire") || nm.includes("CarbonFrame") || nm.includes("Torso_Jacket");
       obj.castShadow = isMajorPart;
       obj.receiveShadow = false;
     });

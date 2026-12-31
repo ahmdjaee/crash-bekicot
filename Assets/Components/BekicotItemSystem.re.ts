@@ -1276,7 +1276,7 @@ export default class BekicotItemSystem extends RE.Component {
         r.shieldTime = 0;
         cb?.onShieldBreak?.(r);
       } else {
-        r.spinTime = Math.min(1.12, tuning.itemSpinTime * 0.90) * r.char.stat.spinMul;
+        r.spinTime = Math.min(1.12, tuning.itemSpinTime * 0.90) * r.combinedStat.spinMul;
         r.spinDur = r.spinTime;
         r.spinKind = "heavy";
         r.spinDir = Math.random() < 0.5 ? 1 : -1;
@@ -1444,7 +1444,7 @@ export default class BekicotItemSystem extends RE.Component {
           cb?.onSporePuff?.(k.pos.x, k.worldY + 0.5, k.pos.z, 5);
           cb?.onHazardHit?.(k, "spore");
         } else {
-          k.spinTime = 0.86 * k.char.stat.spinMul;
+          k.spinTime = 0.86 * k.combinedStat.spinMul;
           k.spinDur = k.spinTime;
           k.spinKind = "heavy";
           k.spinDir = Math.random() < 0.5 ? 1 : -1;
@@ -1526,7 +1526,7 @@ export default class BekicotItemSystem extends RE.Component {
             k.shieldTime = 0;
             cb?.onShieldBreak?.(k);
           } else if (k.spinTime <= 0) {
-            k.spinTime = Math.min(0.92, this.spinDuration * 0.72) * k.char.stat.spinMul;
+            k.spinTime = Math.min(0.92, this.spinDuration * 0.72) * k.combinedStat.spinMul;
             k.spinDur = k.spinTime;
             k.spinKind = "oil";
             k.spinDir = Math.random() < 0.5 ? 1 : -1;
@@ -1643,7 +1643,7 @@ export default class BekicotItemSystem extends RE.Component {
             r.shieldTime = 0;
             cb?.onShieldBreak?.(r);
           } else {
-            r.spinTime = Math.min(1.05, tuning.itemSpinTime * 0.85) * r.char.stat.spinMul;
+            r.spinTime = Math.min(1.05, tuning.itemSpinTime * 0.85) * r.combinedStat.spinMul;
             r.spinDur = r.spinTime;
             r.spinKind = "heavy";
             r.spinDir = Math.random() < 0.5 ? 1 : -1;

@@ -1,6 +1,6 @@
 // Custom Arcade Kart Physics & Rig Animator for Crash Bekicot (Rogue Engine, -Z forward convention)
 import * as THREE from "three";
-import { CharacterDef, ItemType, PhysicsTuning } from "./BekicotConfig";
+import { CharacterDef, CharacterStat, combineKartStats, getVehicleById, ItemType, PhysicsTuning, VehicleDef } from "./BekicotConfig";
 import { LaunchZone, TrackSplineData } from "./TrackSpline";
 
 export interface KartInput {
@@ -8,18 +8,24 @@ export interface KartInput {
   gas: boolean;
   brake: boolean;
   drift: boolean;
+  throttle?: number; // optional analog 0..1 (defaults to gas ? 1 : 0)
+  brakeAmt?: number; // optional analog 0..1 (defaults to brake ? 1 : 0)
+  analogSteer?: boolean; // snappier steering filter when using analog thumbstick
 }
 
 export interface KartRigRefs {
   root: THREE.Object3D;
   bodyPivot: THREE.Object3D | null;
   driverGroup: THREE.Object3D | null;
+  driverBaseY: number;
   torsoPivot: THREE.Object3D | null;
   shellPivot: THREE.Object3D | null;
   steerWheelSpin: THREE.Object3D | null;
   headRig: THREE.Object3D | null;
   eyeStalkL: THREE.Object3D | null;
   eyeStalkR: THREE.Object3D | null;
+  eyeballL: THREE.Object3D | null;
+  eyeballR: THREE.Object3D | null;
   scarfTail: THREE.Object3D | null;
   wheels: THREE.Object3D[];
   frontSteerPivots: THREE.Object3D[];
@@ -78,6 +84,10 @@ export interface KartState {
   name: string;
   isPlayer: boolean;
   char: CharacterDef;
+  vehicle: VehicleDef;
+  combinedStat: CharacterStat;
+  mass: number;
+  scale: number;
   rig: KartRigRefs;
 
   // Spatial & motion (-Z local forward: fwd = (-sin heading, 0, -cos heading))
@@ -159,6 +169,9 @@ export interface KartState {
   sqZ: number;
   blinkT: number;
   blinkOpenT: number;
+  emoteKind: "none" | "select" | "cheer" | "taunt" | "hurt" | "trick";
+  emoteTimer: number;
+  emoteDur: number;
 
   // Expressive spring-driven character physics state (torso G-force, head inertia, floppy eyestalks!)
   prevSpeed: number;
@@ -741,16 +754,30 @@ export function bindKartRig(root: THREE.Object3D): KartRigRefs {
   splashGroup.visible = false;
   root.add(splashGroup);
 
+  const driverGroup = root.getObjectByName("BekicotDriver") ?? null;
+  const eyeStalkL = root.getObjectByName("EyeStalkL") ?? null;
+  const eyeStalkR = root.getObjectByName("EyeStalkR") ?? null;
+  const findEyeball = (stalk: THREE.Object3D | null): THREE.Object3D | null => {
+    if (!stalk) return null;
+    let found: THREE.Object3D | null = null;
+    stalk.traverse((o) => {
+      if (!found && o.name.startsWith("BekicotEyeball")) found = o;
+    });
+    return found;
+  };
   return {
     root,
     bodyPivot: root.getObjectByName("KartBodyPivot") ?? null,
-    driverGroup: root.getObjectByName("BekicotDriver") ?? null,
+    driverGroup,
+    driverBaseY: driverGroup ? driverGroup.position.y : 0.50,
     torsoPivot: root.getObjectByName("BekicotTorsoPivot") ?? null,
     shellPivot: root.getObjectByName("BekicotShellPivot") ?? null,
     steerWheelSpin: root.getObjectByName("SteerWheelSpin") ?? null,
     headRig: root.getObjectByName("SnailHeadRig") ?? null,
-    eyeStalkL: root.getObjectByName("EyeStalkL") ?? null,
-    eyeStalkR: root.getObjectByName("EyeStalkR") ?? null,
+    eyeStalkL,
+    eyeStalkR,
+    eyeballL: findEyeball(eyeStalkL),
+    eyeballR: findEyeball(eyeStalkR),
     scarfTail: (() => {
       const s = root.getObjectByName("ScarfTail");
       return s && !(s instanceof THREE.Mesh) ? s : null;
@@ -772,14 +799,21 @@ export function createKartState(
   id: string,
   isPlayer: boolean,
   char: CharacterDef,
-  root: THREE.Object3D
+  root: THREE.Object3D,
+  vehicle?: VehicleDef
 ): KartState {
+  const veh = vehicle || getVehicleById(char.defaultVehicleId);
+  const combo = combineKartStats(char, veh);
   const rig = bindKartRig(root);
   return {
     id,
     name: char.name,
     isPlayer,
     char,
+    vehicle: veh,
+    combinedStat: combo.stat,
+    mass: combo.mass,
+    scale: combo.scale,
     rig,
     pos: new THREE.Vector3(),
     heading: 0,
@@ -851,6 +885,9 @@ export function createKartState(
     sqZ: 1,
     blinkT: 2.0 + Math.random() * 2.5,
     blinkOpenT: 0,
+    emoteKind: "none",
+    emoteTimer: 0,
+    emoteDur: 1,
     prevSpeed: 0,
     torsoPitch: 0,
     torsoPitchV: 0,
@@ -885,7 +922,7 @@ export function createKartState(
 }
 
 export function kartHitbox(k: KartState): { hw: number; hl: number; R: number } {
-  const s = k.char.scale || 1;
+  const s = k.scale || 1;
   return { hw: 1.15 * s, hl: 1.75 * s, R: 1.38 * s };
 }
 
@@ -925,6 +962,70 @@ export function kartBoxDist(k: KartState, x: number, z: number): { d: number; nx
 
 export function kartTouch(k: KartState, x: number, z: number, r: number): boolean {
   return kartBoxDist(k, x, z).d < r;
+}
+
+export function triggerKartEmote(
+  k: KartState,
+  kind: "select" | "cheer" | "taunt" | "hurt" | "trick",
+  duration = 1.05
+) {
+  k.emoteKind = kind;
+  k.emoteTimer = duration;
+  k.emoteDur = Math.max(0.15, duration);
+}
+
+function updateCharacterEyes(
+  k: KartState,
+  dt: number,
+  excited: boolean,
+  shocked: boolean,
+  sad: boolean
+) {
+  const rig = k.rig;
+  if (!rig.eyeballL && !rig.eyeballR) return;
+  const style = k.char.personality.animStyle;
+
+  k.blinkT -= dt;
+  if (k.blinkOpenT > 0) {
+    k.blinkOpenT = Math.max(0, k.blinkOpenT - dt);
+  } else if (k.blinkT <= 0) {
+    k.blinkOpenT = style === "astro" ? 0.14 : style === "shinobi" ? 0.09 : 0.11;
+    // Character-specific natural blink cadence
+    if (style === "shinobi") k.blinkT = 4.2 + Math.random() * 2.6;
+    else if (style === "astro") k.blinkT = 1.7 + Math.random() * 1.6;
+    else if (style === "pirate") k.blinkT = 2.8 + Math.random() * 2.2;
+    else k.blinkT = 2.2 + Math.random() * 2.0;
+  }
+
+  let sx = 1.0;
+  let sy = 1.0;
+  let sz = 1.0;
+
+  if (shocked) {
+    // Wide-eyed Pixar shock pop!
+    sx = 1.16;
+    sy = 1.20;
+    sz = 1.14;
+  } else if (sad) {
+    // Droopy sad defeat eyes
+    sx = 1.04;
+    sy = 0.72;
+    sz = 1.0;
+  } else if (excited) {
+    sx = style === "astro" ? 1.12 : 1.06;
+    sy = style === "astro" ? 1.14 : 1.07;
+    sz = 1.06;
+  }
+
+  if (k.blinkOpenT > 0 && !shocked) {
+    const bp = Math.sin((k.blinkOpenT / (style === "astro" ? 0.14 : 0.11)) * Math.PI);
+    sy *= Math.max(0.14, 1.0 - bp * 0.86);
+    sx *= 1.0 + bp * 0.08;
+  }
+
+  // Kapten Karang wears an eyepatch over Left eye -> animate only uncovered Right eye!
+  if (rig.eyeballL && style !== "pirate") rig.eyeballL.scale.set(sx, sy, sz);
+  if (rig.eyeballR) rig.eyeballR.scale.set(sx, sy, sz);
 }
 
 export function placeKartOnGrid(k: KartState, track: TrackSplineData, slotIndex: number) {
@@ -1020,7 +1121,7 @@ export function placeKartOnGrid(k: KartState, track: TrackSplineData, slotIndex:
   k.rig.root.rotation.order = "YXZ";
   k.rig.root.position.copy(k.pos);
   k.rig.root.rotation.set(0, k.heading, 0);
-  k.rig.root.scale.setScalar(k.char.scale);
+  k.rig.root.scale.setScalar(k.scale);
   if (k.rig.shieldDome) {
     k.rig.shieldDome.visible = false;
   }
@@ -1078,7 +1179,7 @@ export function stepKartPhysics(
   const boosting = k.boostTime > 0;
   if (boosting) k.boostTime = Math.max(0, k.boostTime - dt);
 
-  const stat = k.char.stat;
+  const stat = k.combinedStat;
   const baseTop = k.aiTop !== null ? k.aiTop : tuning.topSpeed * stat.topMul;
   const waterMul = k.inWater && !boosting ? 0.93 : 1.0;
   const shockMul = k.shockTime > 0 ? 0.72 : 1.0;
@@ -1086,16 +1187,26 @@ export function stepKartPhysics(
   const topSpeed = baseTop * waterMul * shockMul * sporeMul + (boosting ? k.boostPower * (k.aiTop !== null ? k.aiBoostMul : 1) : 0);
   const accel = tuning.accel * stat.accelMul * (k.shockTime > 0 ? 0.78 : 1.0) + (boosting ? 18 : 0);
 
-  // Throttle & Brake
+  // Throttle & Brake (supports both digital keys and analog gamepad triggers!)
+  const brakeAmt =
+    rawInput.brakeAmt !== undefined ? Math.max(0, Math.min(1, rawInput.brakeAmt)) : rawInput.brake ? 1 : 0;
+  const throttle =
+    rawInput.throttle !== undefined ? Math.max(0, Math.min(1, rawInput.throttle)) : rawInput.gas ? 1 : 0;
+
   if (!spinning && k.finishTime === null) {
-    if (rawInput.brake) {
-      if (k.speed > 1) k.speed -= tuning.brake * dt;
-      else k.speed = Math.max(-9, k.speed - 18 * dt);
-    } else if (rawInput.gas) {
-      if (k.speed < 0) k.speed += accel * 2.5 * dt;
-      else if (k.speed < topSpeed) {
-        const r = k.speed / Math.max(topSpeed, 1);
-        k.speed = Math.min(topSpeed, k.speed + accel * (1 - 0.6 * r * r) * dt);
+    if (brakeAmt > 0.05) {
+      const bPow = 0.35 + 0.65 * brakeAmt;
+      if (k.speed > 1) k.speed -= tuning.brake * bPow * dt;
+      else k.speed = Math.max(-9 * bPow, k.speed - 18 * bPow * dt);
+    } else if (throttle > 0.05) {
+      const effTop = boosting ? topSpeed : topSpeed * (0.35 + 0.65 * throttle);
+      const effAccel = accel * (0.35 + 0.65 * throttle);
+      if (k.speed < 0) k.speed += effAccel * 2.5 * dt;
+      else if (k.speed < effTop) {
+        const r = k.speed / Math.max(effTop, 1);
+        k.speed = Math.min(effTop, k.speed + effAccel * (1 - 0.6 * r * r) * dt);
+      } else if (!boosting) {
+        k.speed += (effTop - k.speed) * Math.min(1, 1.4 * dt);
       }
     } else {
       k.speed -= k.speed * 0.7 * dt;
@@ -1149,10 +1260,14 @@ export function stepKartPhysics(
     }
   }
 
-  // Smooth player keyboard steering ramp
+  // Smooth player steering ramp (snappier tracking for analog thumbsticks, smooth ramp for digital keyboard/D-Pad)
   let steer = rawInput.steer;
   if (k.isPlayer) {
-    const rate = steer === 0 || Math.sign(steer) !== Math.sign(k.steerS) ? 16 : 10;
+    const rate = rawInput.analogSteer
+      ? 24
+      : steer === 0 || Math.sign(steer) !== Math.sign(k.steerS)
+      ? 16
+      : 10;
     k.steerS += (steer - k.steerS) * Math.min(1, rate * dt);
     if (Math.abs(k.steerS) < 0.01 && steer === 0) k.steerS = 0;
     steer = k.steerS;
@@ -1549,7 +1664,7 @@ function syncKartVisuals(
   // Semi-realistic Animated Jet-Afterburner Exhaust Flames (white-hot core + Mach shock diamonds!)
   const flameActive = boosting || (k.drifting && k.chargeLv > 0);
   const flameColor =
-    k.chargeLv === 3 ? 0xc084fc : k.chargeLv === 2 ? 0xff922b : k.chargeLv === 1 ? 0x38bdf8 : k.char.flameHex;
+    k.chargeLv === 3 ? 0xc084fc : k.chargeLv === 2 ? 0xff922b : k.chargeLv === 1 ? 0x38bdf8 : k.vehicle.flameHex;
   for (let i = 0; i < rig.flames.length; i++) {
     const flame = rig.flames[i];
     const fu = rig.flameUniforms[i];
@@ -1609,10 +1724,22 @@ function syncKartVisuals(
     }
   }
 
-  // Living, expressive arcade-racer character physics (leaning into corners, G-force torso/shell bounce,
-  // apex head look-in, rotating steering wheel, and 2nd-order spring-damper floppy eye stalks!)
+  // Living, expressive CTR-style character physics (each of the 4 characters has distinct posture,
+  // boost attitude, air-trick flair, hurt reaction, victory/defeat podium dance & natural Pixar eye blinks!)
   const accelGs = Math.max(-45, Math.min(45, (k.speed - k.prevSpeed) / Math.max(dt, 0.008)));
   k.prevSpeed = k.speed;
+
+  if (k.emoteTimer > 0) {
+    k.emoteTimer = Math.max(0, k.emoteTimer - dt);
+    if (k.emoteTimer <= 0) k.emoteKind = "none";
+  }
+  const emoteP = k.emoteTimer > 0 ? 1 - k.emoteTimer / Math.max(0.15, k.emoteDur) : 0;
+  const emoteEnv = k.emoteTimer > 0 ? Math.sin(emoteP * Math.PI) : 0;
+
+  const style = k.char.personality.animStyle;
+  const finished = k.finishTime !== null;
+  const isWinner = finished && k.rank === 1;
+  const isLoser = finished && k.rank > 1;
 
   // Steering wheel spins cleanly around its tilted column axis matching steering / drift counter-steer!
   if (rig.steerWheelSpin) {
@@ -1620,35 +1747,141 @@ function syncKartVisuals(
     rig.steerWheelSpin.rotation.z += (swTarget - rig.steerWheelSpin.rotation.z) * Math.min(1, 14 * dt);
   }
 
-  // Spring-driven upper-body torso lean & G-force pitch!
+  // Personality-driven upper-body torso lean, posture & CTR podium choreography!
   const turnIntensity = k.drifting ? k.driftDir * 0.58 + steer * 0.52 : steer * 0.78;
   const speedScale = 0.40 + Math.min(1, spdNorm) * 0.60;
-  const victoryBounce = k.finishTime !== null && k.rank === 1 ? Math.sin(raceTime * 9.5) * 0.14 : 0;
+
+  // Base character driving posture & boost attitude
+  const basePitch =
+    style === "shinobi" ? -0.14 :
+    style === "pirate" ? 0.05 :
+    style === "astro" ? -0.04 :
+    -0.05;
+  const boostPitch =
+    style === "pirate" ? 0.30 :     // Kapten Karang leans BACK laughing triumphantly!
+    style === "shinobi" ? -0.18 :   // Kiko drops into razor-flat aerodynamic ninja crouch!
+    style === "astro" ? 0.16 + Math.sin(raceTime * 16) * 0.06 :
+    0.20;
 
   // Roll INTO turns (steer+ = right -> negative Z leans +Y upper body right!)
-  let wantTorsoRoll = -turnIntensity * 0.36 * speedScale + k.roll * 0.45 + victoryBounce;
+  let wantTorsoRoll = -turnIntensity * (style === "shinobi" ? 0.44 : style === "pirate" ? 0.30 : 0.38) * speedScale + k.roll * 0.45;
   if (spinning && k.spinKind === "oil") {
     wantTorsoRoll += Math.sin(raceTime * 18) * 0.28;
   }
-  // Pitch BACK into seat on acceleration/boost (+X tilts top toward +Z back), lunge FORWARD on brake/wall bonk (-X)!
+
   let wantTorsoPitch =
-    (boosting ? 0.24 : 0) +
+    basePitch +
+    (boosting ? boostPitch : 0) +
     Math.max(-0.14, Math.min(0.16, accelGs * 0.006)) -
     (brake && k.speed > 5 ? 0.16 : 0) -
     (k.hitWall > 0.08 ? 0.26 : 0) +
     (!k.grounded ? Math.max(-0.18, Math.min(0.18, -k.vy * 0.015)) : 0);
   if (k.landSquash > 0.04) wantTorsoPitch -= k.landSquash * 0.65;
 
-  // 2nd-order damped spring integration for juicy overshoot & natural body weight!
-  const tStiff = 68;
-  const tDamp = 9.5;
+  let wantTorsoYaw = -turnIntensity * (style === "shinobi" ? 0.28 : 0.22) * speedScale;
+
+  // Active in-race emote overlays (cheer / taunt / trick / hurt)
+  if (k.emoteTimer > 0 && !finished) {
+    if (k.emoteKind === "cheer" || k.emoteKind === "taunt") {
+      if (style === "pirate") {
+        // Hearty captain laugh tilt-back + shaking chest!
+        wantTorsoPitch += 0.22 * emoteEnv + Math.sin(raceTime * 22) * 0.05 * emoteEnv;
+        wantTorsoRoll += Math.sin(raceTime * 10) * 0.16 * emoteEnv;
+      } else if (style === "shinobi") {
+        // Cool disciplined slight nod-tuck
+        wantTorsoPitch -= 0.14 * emoteEnv;
+        wantTorsoYaw += 0.18 * emoteEnv;
+      } else if (style === "astro") {
+        // Bouncy excited star groove!
+        wantTorsoRoll += Math.sin(raceTime * 18) * 0.22 * emoteEnv;
+        wantTorsoPitch += Math.cos(raceTime * 14) * 0.08 * emoteEnv;
+      } else {
+        // Turbo energetic pump!
+        wantTorsoRoll += Math.sin(raceTime * 14) * 0.18 * emoteEnv;
+        wantTorsoPitch += 0.10 * emoteEnv;
+      }
+    } else if (k.emoteKind === "trick") {
+      wantTorsoRoll += Math.sin(emoteP * Math.PI * 2) * (style === "astro" ? 0.28 : 0.18);
+      wantTorsoPitch += (style === "pirate" ? 0.26 : -0.14) * emoteEnv;
+    } else if (k.emoteKind === "hurt") {
+      wantTorsoRoll += Math.sin(raceTime * 24) * 0.22 * emoteEnv;
+      wantTorsoPitch -= 0.18 * emoteEnv;
+    }
+  }
+
+  // Unique CTR-style Podium Victory & Defeat Animations!
+  let podiumBounceY = 0;
+  let podiumHeadYaw = 0;
+  let podiumHeadPitch = 0;
+  let podiumHeadRoll = 0;
+  if (isWinner) {
+    if (style === "pro") {
+      // Turbo: rapid joyful victory hops & rhythmic fist-pump lean!
+      podiumBounceY = Math.abs(Math.sin(raceTime * 8.4)) * 0.11;
+      wantTorsoRoll = Math.sin(raceTime * 8.4) * 0.22;
+      wantTorsoPitch = 0.08 + Math.sin(raceTime * 16.8) * 0.06;
+      podiumHeadYaw = Math.sin(raceTime * 4.2) * 0.25;
+      podiumHeadPitch = 0.10;
+    } else if (style === "pirate") {
+      // Kapten Karang: booming hearty pirate belly-laugh + proud side-to-side swagger!
+      const laugh = Math.sin(raceTime * 15) * 0.07;
+      podiumBounceY = Math.abs(Math.sin(raceTime * 5.2)) * 0.07;
+      wantTorsoPitch = 0.24 + laugh;
+      wantTorsoRoll = Math.sin(raceTime * 3.4) * 0.24;
+      wantTorsoYaw = Math.sin(raceTime * 2.6) * 0.18;
+      podiumHeadPitch = 0.22 + laugh * 1.4;
+      podiumHeadRoll = Math.sin(raceTime * 3.4) * 0.16;
+    } else if (style === "shinobi") {
+      // Kiko: calm respectful shinobi bow -> cool dramatic sideways look!
+      const bowCycle = Math.max(0, Math.sin(raceTime * 1.65));
+      const bow = bowCycle * bowCycle;
+      wantTorsoPitch = -0.34 * bow;
+      wantTorsoYaw = (1 - bow) * 0.22 * Math.sin(raceTime * 1.1);
+      wantTorsoRoll = 0;
+      podiumHeadPitch = -0.22 * bow;
+      podiumHeadYaw = (1 - bow) * 0.34 * Math.sin(raceTime * 1.1);
+    } else {
+      // Luna: super bouncy zero-G star dance!
+      podiumBounceY = Math.abs(Math.sin(raceTime * 9.8)) * 0.14;
+      wantTorsoRoll = Math.sin(raceTime * 6.5) * 0.26;
+      wantTorsoYaw = Math.sin(raceTime * 4.9) * 0.24;
+      wantTorsoPitch = Math.cos(raceTime * 9.8) * 0.09;
+      podiumHeadRoll = -Math.sin(raceTime * 6.5) * 0.24;
+      podiumHeadYaw = Math.sin(raceTime * 4.9) * 0.32;
+    }
+  } else if (isLoser) {
+    if (style === "pirate") {
+      // Grumpy furious pirate head-shake & huff!
+      wantTorsoPitch = -0.14 + Math.sin(raceTime * 9) * 0.03;
+      podiumHeadYaw = Math.sin(raceTime * 11) * 0.34;
+      podiumHeadPitch = -0.16;
+    } else if (style === "shinobi") {
+      // Stoic solemn meditative lowered head
+      wantTorsoPitch = -0.18;
+      podiumHeadPitch = -0.28;
+    } else if (style === "astro") {
+      // Cute sad swaying slump
+      wantTorsoPitch = -0.14;
+      wantTorsoRoll = Math.sin(raceTime * 2.2) * 0.12;
+      podiumHeadPitch = -0.22;
+      podiumHeadRoll = Math.sin(raceTime * 2.2) * 0.18;
+    } else {
+      // Turbo impatient annoyed sigh & head shake
+      wantTorsoPitch = -0.12;
+      podiumHeadYaw = Math.sin(raceTime * 6.5) * 0.24;
+      podiumHeadPitch = -0.14;
+    }
+  }
+
+  // Character-tuned 2nd-order damped spring physics (heavy pirate vs crisp shinobi vs bouncy astro!)
+  const tStiff = style === "shinobi" ? 96 : style === "pirate" ? 52 : style === "astro" ? 78 : 68;
+  const tDamp = style === "shinobi" ? 13.0 : style === "pirate" ? 8.2 : style === "astro" ? 7.0 : 9.5;
   k.torsoRollV += ((wantTorsoRoll - k.torsoRoll) * tStiff - k.torsoRollV * tDamp) * dt;
-  k.torsoRoll = Math.max(-0.54, Math.min(0.54, k.torsoRoll + k.torsoRollV * dt));
+  k.torsoRoll = Math.max(-0.56, Math.min(0.56, k.torsoRoll + k.torsoRollV * dt));
 
   k.torsoPitchV += ((wantTorsoPitch - k.torsoPitch) * tStiff - k.torsoPitchV * tDamp) * dt;
-  k.torsoPitch = Math.max(-0.42, Math.min(0.40, k.torsoPitch + k.torsoPitchV * dt));
+  k.torsoPitch = Math.max(-0.46, Math.min(0.44, k.torsoPitch + k.torsoPitchV * dt));
 
-  const wantTorsoYaw = -turnIntensity * 0.22 * speedScale;
   k.torsoYaw += (wantTorsoYaw - k.torsoYaw) * Math.min(1, 10 * dt);
 
   if (rig.torsoPivot) {
@@ -1658,17 +1891,20 @@ function syncKartVisuals(
     rig.torsoPivot.rotation.y = k.torsoYaw;
   }
 
-  // Subtle breathing + landing bounce on whole driver base
+  // Breathing + landing bounce + victory hop / emote hop on whole driver base
   if (rig.driverGroup) {
-    const breath = Math.sin(raceTime * 2.8 + k.seed * 5) * 0.016;
-    const winHop = k.finishTime !== null && k.rank === 1 ? Math.abs(Math.sin(raceTime * 7.5)) * 0.08 : 0;
-    const bounceY = Math.max(-0.07, Math.min(0.08, k.suspY * 0.22 - k.landSquash * 0.14)) + winHop;
-    rig.driverGroup.position.y = 0.50 + bounceY;
+    const breathSpd = style === "astro" ? 4.2 : style === "pirate" ? 2.2 : style === "shinobi" ? 1.9 : 2.8;
+    const breath = Math.sin(raceTime * breathSpd + k.seed * 5) * (style === "pirate" ? 0.022 : 0.016);
+    const emoteHop = !finished && (k.emoteKind === "cheer" || k.emoteKind === "trick")
+      ? Math.abs(Math.sin(emoteP * Math.PI * (style === "astro" ? 3 : 2))) * (style === "astro" ? 0.08 : 0.045) * emoteEnv
+      : 0;
+    const bounceY = Math.max(-0.07, Math.min(0.08, k.suspY * 0.22 - k.landSquash * 0.14)) + podiumBounceY + emoteHop;
+    rig.driverGroup.position.y = rig.driverBaseY + bounceY;
     rig.driverGroup.scale.set(1 + breath, 1 - breath * 0.6, 1 + breath);
   }
 
-  // Coiled #7 shell inertial weight bounce & counter-tilt (visible right in front of the chase camera!)
-  const wantShellBounce = -k.suspY * 0.42 + k.landSquash * 0.55 + (boosting ? 0.10 : 0);
+  // Coiled shell inertial weight bounce & counter-tilt (visible right in front of the chase camera!)
+  const wantShellBounce = -k.suspY * 0.42 + k.landSquash * 0.55 + (boosting ? 0.10 : 0) + (isWinner ? podiumBounceY * 1.1 : 0);
   k.shellBounceV += ((wantShellBounce - k.shellBounce) * 85 - k.shellBounceV * 9.0) * dt;
   k.shellBounce = Math.max(-0.22, Math.min(0.24, k.shellBounce + k.shellBounceV * dt));
   if (rig.shellPivot) {
@@ -1676,62 +1912,91 @@ function syncKartVisuals(
     rig.shellPivot.rotation.z = k.torsoRoll * 0.45;
   }
 
-  // Expressive Head Rig: looks actively INTO corners & drift apex, nods on bumps, glances around when idle!
+  // Expressive Head Rig: looks actively INTO corners & drift apex, shakes on hurt, plays podium expressions!
   if (rig.headRig) {
     rig.headRig.rotation.order = "YXZ";
-    const idleGlance = spdNorm < 0.08 ? Math.sin(raceTime * 1.15 + k.seed * 11) * 0.22 : 0;
-    const headYawTarget = -turnIntensity * 0.46 * speedScale + idleGlance;
-    const headPitchTarget =
-      (boosting ? 0.12 : 0) +
-      (!k.grounded && k.airTricked ? 0.22 : 0) -
-      (k.hitWall > 0.08 ? 0.20 : 0) +
-      Math.sin(raceTime * 3.4 + k.seed * 4) * 0.025 +
-      k.suspY * 0.28;
-    const headRollTarget = -turnIntensity * 0.20 * speedScale + (spinning ? Math.sin(raceTime * 22) * 0.18 : 0);
+    const idleGlance = spdNorm < 0.08 && !finished ? Math.sin(raceTime * 1.15 + k.seed * 11) * 0.22 : 0;
+    const hurtShake = (k.emoteKind === "hurt" && k.emoteTimer > 0) ? Math.sin(raceTime * 22) * 0.30 * emoteEnv : 0;
+    const astroGroove = style === "astro" && !finished ? Math.sin(raceTime * 7.2 + k.seed * 4) * 0.09 : 0;
+    const headYawTarget = finished
+      ? podiumHeadYaw
+      : -turnIntensity * (style === "shinobi" ? 0.52 : 0.46) * speedScale + idleGlance + hurtShake;
+    const headPitchTarget = finished
+      ? podiumHeadPitch
+      : (style === "pirate" ? 0.07 : 0) +
+        (boosting ? (style === "pirate" ? 0.22 : 0.12) : 0) +
+        (!k.grounded && k.airTricked ? 0.24 : 0) -
+        (k.hitWall > 0.08 ? 0.20 : 0) +
+        Math.sin(raceTime * 3.4 + k.seed * 4) * 0.025 +
+        k.suspY * 0.28;
+    const headRollTarget = finished
+      ? podiumHeadRoll
+      : -turnIntensity * 0.20 * speedScale + astroGroove + (spinning ? Math.sin(raceTime * 22) * 0.18 : 0);
 
-    rig.headRig.rotation.y += (headYawTarget - rig.headRig.rotation.y) * Math.min(1, 10 * dt);
-    rig.headRig.rotation.x += (headPitchTarget - rig.headRig.rotation.x) * Math.min(1, 9 * dt);
-    rig.headRig.rotation.z += (headRollTarget - rig.headRig.rotation.z) * Math.min(1, 10 * dt);
+    const hTrack = style === "shinobi" ? 15 : 10;
+    rig.headRig.rotation.y += (headYawTarget - rig.headRig.rotation.y) * Math.min(1, hTrack * dt);
+    rig.headRig.rotation.x += (headPitchTarget - rig.headRig.rotation.x) * Math.min(1, (hTrack - 1) * dt);
+    rig.headRig.rotation.z += (headRollTarget - rig.headRig.rotation.z) * Math.min(1, hTrack * dt);
   }
 
-  // 2nd-Order Spring-Damper Floppy Eye Stalks (bend back in wind, whip with centrifugal turn G-force, boing on bumps!)
-  const wantStalkPitch =
+  // 2nd-Order Spring-Damper Floppy Eye Stalks tailored to each character's personality!
+  let wantStalkPitch =
     spdNorm * 0.24 +
     (boosting ? 0.28 : 0) +
     Math.max(-0.18, Math.min(0.24, accelGs * 0.012)) +
     (!k.grounded ? Math.max(-0.28, Math.min(0.28, k.vy * 0.028)) : 0) -
     (k.hitWall > 0.08 ? 0.38 : 0) -
     k.landSquash * 0.85;
-  // Centrifugal force flings eyestalks slightly OUTWARD on sharp turns, plus lively spring rebound!
-  const wantStalkRoll =
+  let wantStalkRoll =
     turnIntensity * 0.34 * speedScale -
     k.roll * 0.55 +
-    (spinning ? Math.sin(raceTime * 24) * 0.42 : 0);
+    (spinning ? Math.sin(raceTime * 24) * 0.46 : 0);
 
-  const sStiff = 74;
-  const sDamp = 6.2; // lively springy bounce!
+  if (isLoser && style === "astro") {
+    // Super cute sad droopy eyestalks on defeat!
+    wantStalkPitch = -0.36;
+    wantStalkRoll = Math.sin(raceTime * 2.4) * 0.14;
+  } else if (isWinner && style === "astro") {
+    wantStalkRoll = Math.sin(raceTime * 11) * 0.28;
+  } else if (k.emoteKind === "hurt" && k.emoteTimer > 0 && style === "astro") {
+    wantStalkRoll += Math.sin(raceTime * 26) * 0.42 * emoteEnv;
+  }
+
+  const sStiff = style === "shinobi" ? 115 : style === "astro" ? 56 : style === "pirate" ? 64 : 74;
+  const sDamp = style === "shinobi" ? 10.5 : style === "astro" ? 4.4 : 6.2;
   k.stalkPitchV += ((wantStalkPitch - k.stalkPitch) * sStiff - k.stalkPitchV * sDamp) * dt;
   k.stalkPitch = Math.max(-0.58, Math.min(0.62, k.stalkPitch + k.stalkPitchV * dt));
   k.stalkRollV += ((wantStalkRoll - k.stalkRoll) * sStiff - k.stalkRollV * sDamp) * dt;
   k.stalkRoll = Math.max(-0.62, Math.min(0.62, k.stalkRoll + k.stalkRollV * dt));
 
-  const flutterAmt = 0.03 + spdNorm * 0.07 + (boosting ? 0.07 : 0);
+  const flutterAmt = (style === "shinobi" ? 0.015 : style === "astro" ? 0.05 : 0.03) + spdNorm * 0.07 + (boosting ? 0.07 : 0);
   if (rig.eyeStalkL) {
     rig.eyeStalkL.rotation.x = k.stalkPitch + Math.sin(raceTime * (6.5 + spdNorm * 14) + k.seed * 7) * flutterAmt;
-    rig.eyeStalkL.rotation.z = k.stalkRoll + Math.cos(raceTime * (5.2 + spdNorm * 10) + k.seed * 3) * (flutterAmt * 0.7);
+    rig.eyeStalkL.rotation.z = k.stalkRoll + (isLoser && style === "astro" ? 0.22 : 0) + Math.cos(raceTime * (5.2 + spdNorm * 10) + k.seed * 3) * (flutterAmt * 0.7);
   }
   if (rig.eyeStalkR) {
     rig.eyeStalkR.rotation.x = k.stalkPitch * 0.94 + Math.cos(raceTime * (6.9 + spdNorm * 14) + k.seed * 7) * flutterAmt;
-    rig.eyeStalkR.rotation.z = k.stalkRoll * 0.94 - Math.sin(raceTime * (5.6 + spdNorm * 10) + k.seed * 3) * (flutterAmt * 0.7);
+    rig.eyeStalkR.rotation.z = k.stalkRoll * 0.94 - (isLoser && style === "astro" ? 0.22 : 0) - Math.sin(raceTime * (5.6 + spdNorm * 10) + k.seed * 3) * (flutterAmt * 0.7);
   }
+
+  // Live Pixar Eye Blinks & Expressive Emotion Scaling!
+  updateCharacterEyes(
+    k,
+    dt,
+    boosting || isWinner || k.emoteKind === "cheer" || k.emoteKind === "trick",
+    spinning || k.hitWall > 0.1 || k.shockTime > 0 || k.emoteKind === "hurt",
+    isLoser
+  );
+
   if (rig.scarfTail) {
-    const flutter = Math.sin(raceTime * (10 + spdNorm * 18)) * (0.08 + spdNorm * 0.22);
+    const whipMul = style === "shinobi" ? 1.45 : style === "pirate" ? 1.15 : 1.0;
+    const flutter = Math.sin(raceTime * (10 + spdNorm * 18)) * (0.08 + spdNorm * 0.22) * whipMul;
     rig.scarfTail.rotation.x = -0.15 + spdNorm * 0.28 + flutter * 0.5;
-    rig.scarfTail.rotation.y = 0.22 + steer * 0.35 + flutter;
+    rig.scarfTail.rotation.y = (style === "shinobi" ? 0.0 : 0.18) + steer * 0.38 * whipMul + flutter;
   }
 
   // Squash & stretch
-  const bs = k.char.scale;
+  const bs = k.scale;
   let sx = 1, sy = 1, sz = 1;
   if (boosting) { sx = 0.96; sy = 0.95; sz = 1.09; }
   if (k.hitWall > 0.15) { sx = 1.11; sy = 0.80; sz = 0.91; }
@@ -1961,41 +2226,159 @@ function syncKartVisuals(
   }
 }
 
-export function animateIdleDriver(k: KartState, elapsed: number, revving = 0) {
+export function animateIdleDriver(k: KartState, elapsed: number, revving = 0, dt = 0.016) {
   const rig = k.rig;
   const s = k.seed * 7;
-  const breath = Math.sin(elapsed * 2.8 + s) * 0.018;
-  const vibe = revving > 0 ? Math.sin(elapsed * 42 + s) * 0.014 : 0;
+  const style = k.char.personality.animStyle;
+
+  if (k.emoteTimer > 0) {
+    k.emoteTimer = Math.max(0, k.emoteTimer - dt);
+    if (k.emoteTimer <= 0) k.emoteKind = "none";
+  }
+  const selActive = k.emoteKind === "select" && k.emoteTimer > 0;
+  const selP = selActive ? 1 - k.emoteTimer / Math.max(0.15, k.emoteDur) : 0;
+  const selEnv = selActive ? Math.sin(selP * Math.PI) : 0;
+
+  const vibe = revving > 0 ? Math.sin(elapsed * 42 + s) * 0.015 : 0;
+  let breath = Math.sin(elapsed * 2.8 + s) * 0.018;
+  let hopY = 0;
+  let torsoX = revving * 0.14;
+  let torsoY = 0;
+  let torsoZ = 0;
+  let headX = revving * 0.08;
+  let headY = 0;
+  let headZ = 0;
+  let stalkX = revving * 0.16;
+  let stalkZ = 0;
+  let scarfAmp = 1.0;
+
+  if (style === "pro") {
+    // Turbo: Energetic sporty racer — active track-checking glances, upbeat bounce & confident nods!
+    breath = Math.sin(elapsed * 3.4 + s) * 0.020;
+    const nod = Math.pow(Math.max(0, Math.sin(elapsed * 1.9 + s)), 6) * 0.14;
+    torsoX += -0.05 + Math.sin(elapsed * 3.2 + s) * 0.035;
+    torsoZ = Math.sin(elapsed * 2.1 + s) * 0.075;
+    torsoY = Math.sin(elapsed * 1.5 + s) * 0.08;
+    headY = Math.sin(elapsed * 1.85 + s) * 0.30;
+    headX += nod + Math.sin(elapsed * 3.6 + s) * 0.04;
+    headZ = Math.cos(elapsed * 2.1 + s) * 0.09;
+    stalkX += Math.sin(elapsed * 4.4 + s) * 0.09;
+    stalkZ = Math.cos(elapsed * 3.4 + s) * 0.11;
+    if (selActive) {
+      hopY = Math.abs(Math.sin(selP * Math.PI * 2)) * 0.12;
+      torsoX += -0.10 * selEnv;
+      torsoZ += Math.sin(selP * Math.PI * 4) * 0.16;
+      headX += 0.16 * selEnv;
+      stalkX += 0.22 * selEnv;
+    }
+  } else if (style === "pirate") {
+    // Kapten Karang: Proud swaggering pirate captain with periodic hearty belly-laugh bursts!
+    breath = Math.sin(elapsed * 2.1 + s) * 0.025;
+    const laughCycle = (elapsed * 0.24 + k.seed) % 1.0;
+    const laughBurst = laughCycle < 0.26 ? Math.sin((laughCycle / 0.26) * Math.PI) : 0;
+    const chuckle = laughBurst * Math.sin(elapsed * 19.0) * 0.075;
+    torsoX += 0.07 + laughBurst * 0.18 + chuckle;
+    torsoZ = Math.sin(elapsed * 1.2 + s) * 0.09;
+    torsoY = Math.sin(elapsed * 0.9 + s) * 0.10;
+    headX += 0.11 + laughBurst * 0.20 + chuckle * 1.4; // Chin-up proud captain + laugh tilt-back!
+    headY = Math.sin(elapsed * 0.95 + s) * 0.34;
+    headZ = Math.sin(elapsed * 1.2 + s) * 0.08;
+    stalkX += laughBurst * 0.20 + Math.sin(elapsed * 3.0 + s) * 0.06;
+    stalkZ = Math.cos(elapsed * 2.0 + s) * 0.08;
+    scarfAmp = 1.15 + laughBurst * 1.4;
+    if (selActive) {
+      const ch = Math.sin(selP * Math.PI * 6) * 0.08 * selEnv;
+      hopY = Math.abs(Math.sin(selP * Math.PI * 2)) * 0.08;
+      torsoX += 0.26 * selEnv + ch;
+      headX += 0.28 * selEnv + ch * 1.4;
+      torsoZ += Math.sin(selP * Math.PI * 2) * 0.18;
+      scarfAmp = 2.4;
+    }
+  } else if (style === "shinobi") {
+    // Kiko: Calm centered shinobi focus + lightning-sharp stepped glances + whipping twin ribbons!
+    breath = Math.sin(elapsed * 1.8 + s) * 0.011;
+    const stepPhase = (elapsed * 0.55 + k.seed * 3) % 4.0;
+    const snapLook = (val: number) => Math.tanh(Math.sin(val * Math.PI * 0.5) * 4.5);
+    torsoX += -0.12 + Math.sin(elapsed * 1.8 + s) * 0.015; // Taut focused ninja crouch
+    torsoZ = Math.sin(elapsed * 1.0 + s) * 0.025;
+    torsoY = snapLook(stepPhase) * 0.08;
+    headY = snapLook(stepPhase) * 0.38; // Crisp snapped shinobi gaze!
+    headX += -0.05 + Math.sin(elapsed * 1.8 + s) * 0.018;
+    headZ = -snapLook(stepPhase) * 0.05;
+    stalkX += -0.04 + Math.sin(elapsed * 3.0 + s) * 0.03;
+    stalkZ = -snapLook(stepPhase) * 0.07;
+    scarfAmp = 1.65;
+    if (selActive) {
+      // Crisp respectful shinobi bow -> razor-fast snap upright!
+      const bow = selP < 0.55 ? Math.sin((selP / 0.55) * Math.PI) : 0;
+      torsoX += -0.34 * bow;
+      headX += -0.24 * bow;
+      headY = selP >= 0.55 ? (1 - (selP - 0.55) / 0.45) * 0.28 : 0;
+      scarfAmp = 2.6;
+    }
+  } else {
+    // Luna: Super bouncy bubbly zero-G astro groove with curious head-tilts & joyful wiggles!
+    breath = Math.sin(elapsed * 4.4 + s) * 0.022;
+    hopY = Math.abs(Math.sin(elapsed * 4.0 + s)) * 0.038;
+    torsoX += -0.02 + Math.sin(elapsed * 4.0 + s) * 0.05;
+    torsoZ = Math.sin(elapsed * 2.8 + s) * 0.11;
+    torsoY = Math.cos(elapsed * 2.2 + s) * 0.10;
+    headY = Math.sin(elapsed * 2.4 + s) * 0.32;
+    headX += Math.sin(elapsed * 4.8 + s) * 0.08;
+    headZ = Math.sin(elapsed * 2.8 + s) * 0.18; // Cute playful curious head tilts!
+    stalkX += Math.sin(elapsed * 5.6 + s) * 0.14;
+    stalkZ = Math.cos(elapsed * 4.6 + s) * 0.18;
+    scarfAmp = 1.35;
+    if (selActive) {
+      // Joyful zero-G triple star-hop & excited head wiggle!
+      hopY = Math.abs(Math.sin(selP * Math.PI * 3)) * 0.16;
+      torsoZ += Math.sin(selP * Math.PI * 6) * 0.22 * selEnv;
+      headZ += -Math.sin(selP * Math.PI * 6) * 0.26 * selEnv;
+      stalkZ += Math.sin(selP * Math.PI * 8) * 0.32 * selEnv;
+      scarfAmp = 2.2;
+    }
+  }
+
   if (rig.driverGroup) {
-    rig.driverGroup.position.y = 0.50 + vibe * 0.6;
+    rig.driverGroup.position.y = rig.driverBaseY + vibe * 0.6 + hopY;
     rig.driverGroup.scale.set(1 + breath, 1 - breath * 0.6, 1 + breath);
   }
   if (rig.torsoPivot) {
     rig.torsoPivot.rotation.order = "YXZ";
-    rig.torsoPivot.rotation.x = revving * 0.14 + Math.sin(elapsed * 2.2 + s) * 0.03;
-    rig.torsoPivot.rotation.z = Math.sin(elapsed * 1.4 + s) * 0.055;
-    rig.torsoPivot.rotation.y = Math.sin(elapsed * 1.1 + s) * 0.06;
+    rig.torsoPivot.rotation.x = torsoX;
+    rig.torsoPivot.rotation.z = torsoZ;
+    rig.torsoPivot.rotation.y = torsoY;
   }
   if (rig.headRig) {
     rig.headRig.rotation.order = "YXZ";
-    rig.headRig.rotation.y = Math.sin(elapsed * 1.25 + s * 1.3) * 0.24;
-    rig.headRig.rotation.x = revving * 0.08 + Math.sin(elapsed * 2.6 + s) * 0.04;
-    rig.headRig.rotation.z = Math.cos(elapsed * 1.35 + s) * 0.07;
+    rig.headRig.rotation.y = headY;
+    rig.headRig.rotation.x = headX;
+    rig.headRig.rotation.z = headZ;
   }
   if (rig.eyeStalkL) {
-    rig.eyeStalkL.rotation.x = revving * 0.16 + Math.sin(elapsed * 3.8 + s) * 0.07;
-    rig.eyeStalkL.rotation.z = Math.cos(elapsed * 2.7 + s) * 0.09;
+    rig.eyeStalkL.rotation.x = stalkX;
+    rig.eyeStalkL.rotation.z = stalkZ;
   }
   if (rig.eyeStalkR) {
-    rig.eyeStalkR.rotation.x = revving * 0.15 + Math.cos(elapsed * 4.1 + s) * 0.07;
-    rig.eyeStalkR.rotation.z = -Math.sin(elapsed * 2.9 + s) * 0.09;
+    rig.eyeStalkR.rotation.x = stalkX * 0.94;
+    rig.eyeStalkR.rotation.z = -stalkZ * 0.94;
   }
   if (rig.shellPivot) {
-    rig.shellPivot.rotation.x = vibe * 2.2 + Math.sin(elapsed * 2.8 + s) * 0.025;
+    rig.shellPivot.rotation.x = vibe * 2.2 + hopY * 0.9 + Math.sin(elapsed * 2.8 + s) * 0.025;
+  }
+  if (rig.scarfTail) {
+    const breeze = Math.sin(elapsed * (4.8 * scarfAmp) + s) * (0.09 * scarfAmp) + revving * Math.sin(elapsed * 24 + s) * 0.08;
+    rig.scarfTail.rotation.x = -0.06 + breeze * 0.45;
+    rig.scarfTail.rotation.y = (style === "shinobi" ? 0.0 : 0.08) + breeze;
   }
   if (rig.bodyPivot) {
     rig.bodyPivot.position.y = vibe;
   }
+  if (rig.steerWheelSpin && selActive && style === "pro") {
+    rig.steerWheelSpin.rotation.z = Math.sin(selP * Math.PI * 4) * 0.35;
+  }
+
+  updateCharacterEyes(k, dt, selActive || revving > 0, false, false);
 }
 
 interface ObbContact {
@@ -2009,8 +2392,8 @@ interface ObbContact {
 // Exact 2D Oriented Bounding Box (SAT) kart-to-kart contact test:
 // Matches real tire-to-tire width & bumper-to-bumper length (no invisible side forcefield & no bumper clipping!)
 function testKartObb(a: KartState, b: KartState): ObbContact | null {
-  const sA = a.char.scale || 1;
-  const sB = b.char.scale || 1;
+  const sA = a.scale || 1;
+  const sB = b.scale || 1;
   const dx = b.pos.x - a.pos.x;
   const dz = b.pos.z - a.pos.z;
   const maxR = 2.02 * (sA + sB);
@@ -2098,9 +2481,9 @@ export function resolveKartCollisions(
 
         const { nx, nz, pen, midX, midZ } = contact;
 
-        // Effective mass: heavy characters (Cangkang Besi), boosting karts & shielded karts hold their line better!
-        let mA = (a.char.mass || 1) / Math.max(0.65, a.char.stat.wallMul);
-        let mB = (b.char.mass || 1) / Math.max(0.65, b.char.stat.wallMul);
+        // Effective mass: heavy characters & vehicles (Kapten Karang / Tank Besi), boosting & shielded karts hold their line better!
+        let mA = (a.mass || 1) / Math.max(0.65, a.combinedStat.wallMul);
+        let mB = (b.mass || 1) / Math.max(0.65, b.combinedStat.wallMul);
         if (a.boostTime > 0 && b.boostTime <= 0) mA *= 1.55;
         else if (b.boostTime > 0 && a.boostTime <= 0) mB *= 1.55;
         if (a.shieldTime > 0 && b.shieldTime <= 0) mA *= 2.0;
@@ -2122,7 +2505,7 @@ export function resolveKartCollisions(
               const q = track.nearest(k.pos.x, k.pos.z, k.lastIdx);
               k.lastIdx = q.idx;
               k.lateral = q.lateral;
-              const lim = track.half - 1.05 * (k.char.scale || 1);
+              const lim = track.half - 1.05 * (k.scale || 1);
               if (Math.abs(q.lateral) > lim) {
                 const tn = track.normals[q.idx];
                 const sgn = Math.sign(q.lateral);
@@ -2234,7 +2617,7 @@ export function resolveKartCollisions(
         let bash = false;
         if (a.shieldTime > 0 && b.shieldTime <= 0 && b.spinTime <= 0) {
           a.shieldTime = 0;
-          b.spinTime = 0.74 * b.char.stat.spinMul;
+          b.spinTime = 0.74 * b.combinedStat.spinMul;
           b.spinDur = b.spinTime;
           b.spinKind = "heavy";
           b.spinDir = sideB >= 0 ? 1 : -1;
@@ -2247,7 +2630,7 @@ export function resolveKartCollisions(
           bash = true;
         } else if (b.shieldTime > 0 && a.shieldTime <= 0 && a.spinTime <= 0) {
           b.shieldTime = 0;
-          a.spinTime = 0.74 * a.char.stat.spinMul;
+          a.spinTime = 0.74 * a.combinedStat.spinMul;
           a.spinDur = a.spinTime;
           a.spinKind = "heavy";
           a.spinDir = sideA >= 0 ? -1 : 1;
