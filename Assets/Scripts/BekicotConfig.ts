@@ -6,7 +6,17 @@ export type CharacterId = "turbo" | "karang" | "kiko" | "luna";
 export type VehicleId = "turbo" | "besi" | "hantu" | "gesit" | "naga" | "roket";
 export type GameModeId = "arcade" | "cup";
 export type QualityId = "high" | "medium" | "low";
+export type TouchSteerMode = "buttons" | "joystick";
 export type ItemType = "boost" | "boost3" | "missile" | "tnt" | "oil" | "shield" | "storm";
+
+export function isMobileTouchDevice(): boolean {
+  if (typeof window === "undefined") return false;
+  const coarse = !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  const anyCoarse = !!window.matchMedia && window.matchMedia("(any-pointer: coarse)").matches;
+  const touchPts = typeof navigator !== "undefined" && (navigator.maxTouchPoints || 0) > 0;
+  const smallViewport = Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 900;
+  return coarse || (anyCoarse && smallViewport) || (touchPts && smallViewport);
+}
 
 export const ALL_ITEMS: ItemType[] = ["boost", "boost3", "missile", "tnt", "oil", "shield", "storm"];
 
@@ -680,6 +690,8 @@ export interface SaveData {
   mode: GameModeId;
   diff: DifficultyId;
   quality: QualityId;
+  touchSteerMode: TouchSteerMode;
+  autoGas: boolean;
   bestRace: Record<string, number>; // key: `${trackId}_${diff}`
   bestLap: Record<string, number>; // key: trackId
   cupTrophies: Record<DifficultyId, boolean>;
@@ -699,13 +711,16 @@ const LEGACY_CHAR_MAP: Record<string, CharacterId> = {
 };
 
 function defaultSave(): SaveData {
+  const mobile = isMobileTouchDevice();
   return {
     charId: "turbo",
     vehicleId: "turbo",
     trackId: "pantai",
     mode: "arcade",
     diff: "normal",
-    quality: "high",
+    quality: mobile ? "medium" : "high",
+    touchSteerMode: "buttons",
+    autoGas: true,
     bestRace: {},
     bestLap: {},
     cupTrophies: { easy: false, normal: false, hard: false },
@@ -738,6 +753,8 @@ export const BekicotSave = {
         mode: (p.mode === "cup" ? "cup" : "arcade") as GameModeId,
         diff: (["easy", "normal", "hard"].includes(p.diff) ? p.diff : def.diff) as DifficultyId,
         quality: (["high", "medium", "low"].includes(p.quality) ? p.quality : def.quality) as QualityId,
+        touchSteerMode: (p.touchSteerMode === "joystick" ? "joystick" : "buttons") as TouchSteerMode,
+        autoGas: typeof p.autoGas === "boolean" ? p.autoGas : def.autoGas,
         bestRace: typeof p.bestRace === "object" && p.bestRace ? p.bestRace : {},
         bestLap: typeof p.bestLap === "object" && p.bestLap ? p.bestLap : {},
         cupTrophies: {

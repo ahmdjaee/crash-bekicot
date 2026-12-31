@@ -3,6 +3,13 @@ import * as THREE from "three";
 import { KartState } from "./BekicotKartPhysics";
 import { TrackSplineData } from "./TrackSpline";
 
+function adaptFovForAspect(baseFov: number, aspect: number, maxFov = 84): number {
+  if (!aspect || aspect >= 1.2) return baseFov;
+  const baseRad = (baseFov * Math.PI) / 180;
+  const targetRad = 2 * Math.atan(Math.tan(baseRad * 0.5) * Math.pow(1.2 / Math.max(0.42, aspect), 0.56));
+  return Math.min(maxFov, (targetRad * 180) / Math.PI);
+}
+
 export class BekicotChaseCamera {
   public distance = 8.4;
   public height = 3.55;
@@ -50,28 +57,35 @@ export class BekicotChaseCamera {
 
   public updateShowcase(cam: THREE.Camera, kart: KartState, dt: number) {
     this.orbitAngle += dt * 0.34;
-    // Frame hero 3/4 front-right angle so the chosen Character + Kart sit prominently on the LEFT-CENTER
-    // completely clear of the right-side selection card and right above the Personality Spotlight!
+    const aspect = cam instanceof THREE.PerspectiveCamera ? cam.aspect || 1.6 : 1.6;
+    const isPortrait = aspect < 1.0;
+
+    // Frame hero 3/4 front-right angle: on desktop offset kart to screen-left clear of right menu card;
+    // on portrait mobile center kart horizontally & raise framing clear of bottom menu card!
     const fx = -Math.sin(kart.heading);
     const fz = -Math.cos(kart.heading);
     const rx = Math.cos(kart.heading);
     const rz = -Math.sin(kart.heading);
     const sweep = Math.sin(this.orbitAngle) * 0.28;
-    const dist = 5.15;
+    const dist = isPortrait ? 6.1 : 5.15;
     const fwdDist = dist * Math.cos(0.42 + sweep);
-    const sideDist = -dist * Math.sin(0.42 + sweep) - 0.85;
+    const sideDist = -dist * Math.sin(0.42 + sweep) - (isPortrait ? 0.2 : 0.85);
 
     const tx = kart.pos.x + fx * fwdDist + rx * sideDist;
     const tz = kart.pos.z + fz * fwdDist + rz * sideDist;
-    const ty = kart.worldY + 2.02 + Math.sin(this.orbitAngle * 1.3) * 0.10;
+    const ty = kart.worldY + (isPortrait ? 2.25 : 2.02) + Math.sin(this.orbitAngle * 1.3) * 0.10;
     cam.position.set(tx, ty, tz);
 
-    // Since camera looks backward (-fx) at kart's front, -rx is camera-RIGHT -> shifting look target to -rx puts kart cleanly on SCREEN LEFT!
-    this.tmpLook.set(kart.pos.x - rx * 1.25 - fx * 0.2, kart.worldY + 1.05, kart.pos.z - rz * 1.25 - fz * 0.2);
+    const sideLook = isPortrait ? 0 : 1.25;
+    const lookY = kart.worldY + (isPortrait ? 0.65 : 1.05);
+    this.tmpLook.set(kart.pos.x - rx * sideLook - fx * 0.2, lookY, kart.pos.z - rz * sideLook - fz * 0.2);
     cam.lookAt(this.tmpLook);
-    if (cam instanceof THREE.PerspectiveCamera && Math.abs(cam.fov - 48) > 0.1) {
-      cam.fov += (48 - cam.fov) * Math.min(1, 5 * dt);
-      cam.updateProjectionMatrix();
+    if (cam instanceof THREE.PerspectiveCamera) {
+      const wantFov = adaptFovForAspect(48, aspect, 72);
+      if (Math.abs(cam.fov - wantFov) > 0.1) {
+        cam.fov += (wantFov - cam.fov) * Math.min(1, 5 * dt);
+        cam.updateProjectionMatrix();
+      }
     }
   }
 
@@ -86,9 +100,12 @@ export class BekicotChaseCamera {
     cam.position.z += (tz - cam.position.z) * Math.min(1, 4.5 * dt);
     this.tmpLook.set(kart.pos.x, kart.worldY + 1.1, kart.pos.z);
     cam.lookAt(this.tmpLook);
-    if (cam instanceof THREE.PerspectiveCamera && Math.abs(cam.fov - 56) > 0.1) {
-      cam.fov += (56 - cam.fov) * Math.min(1, 4 * dt);
-      cam.updateProjectionMatrix();
+    if (cam instanceof THREE.PerspectiveCamera) {
+      const wantFov = adaptFovForAspect(56, cam.aspect || 1.6, 76);
+      if (Math.abs(cam.fov - wantFov) > 0.1) {
+        cam.fov += (wantFov - cam.fov) * Math.min(1, 4 * dt);
+        cam.updateProjectionMatrix();
+      }
     }
   }
 
@@ -101,8 +118,10 @@ export class BekicotChaseCamera {
     rearView = false
   ) {
     const safeDt = Math.min(dt || 0.016, 0.1);
+    const aspect = cam instanceof THREE.PerspectiveCamera ? cam.aspect || 1.6 : 1.6;
+    const portraitExtra = aspect < 1.0 ? (1.0 - aspect) * 1.9 : 0;
     const spdBack = Math.min(1, Math.abs(kart.speed) / Math.max(topSpeed, 1));
-    const wantBack = this.distance + spdBack * 0.8 + (kart.boostTime > 0 ? 1.15 : 0);
+    const wantBack = this.distance + portraitExtra + spdBack * 0.8 + (kart.boostTime > 0 ? 1.15 : 0);
     this.back += (wantBack - this.back) * Math.min(1, 3.8 * safeDt);
 
     // Follow slide trajectory smoothly (-Z local forward -> fwd = (-sin y, 0, -cos y))
@@ -187,9 +206,10 @@ export class BekicotChaseCamera {
     );
     cam.lookAt(this.tmpLook);
 
-    // Subtle anti-dizzy FOV kick
+    // Subtle anti-dizzy FOV kick (with smooth portrait mobile horizontal FOV compensation)
     if (cam instanceof THREE.PerspectiveCamera) {
-      const wantFov = 60 + spdBack * 3.5 + (kart.boostTime > 0 ? 3.2 : 0) + (kart.drifting ? 1.2 : 0);
+      const baseFov = adaptFovForAspect(60, aspect, 84);
+      const wantFov = baseFov + spdBack * 3.5 + (kart.boostTime > 0 ? 3.2 : 0) + (kart.drifting ? 1.2 : 0);
       if (Math.abs(cam.fov - wantFov) > 0.04) {
         cam.fov += (wantFov - cam.fov) * Math.min(1, 4.5 * safeDt);
         cam.updateProjectionMatrix();

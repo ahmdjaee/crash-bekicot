@@ -1122,9 +1122,17 @@ export class BekicotCharacterStage {
       this.updateVehicleGarage(cam, elapsed, dt);
     }
 
-    if (cam instanceof THREE.PerspectiveCamera && Math.abs(cam.fov - 46) > 0.1) {
-      cam.fov += (46 - cam.fov) * Math.min(1, 6 * dt);
-      cam.updateProjectionMatrix();
+    if (cam instanceof THREE.PerspectiveCamera) {
+      const aspect = cam.aspect || 1.6;
+      const baseRad = (46 * Math.PI) / 180;
+      const wantFov =
+        aspect >= 1.2
+          ? 46
+          : Math.min(72, (2 * Math.atan(Math.tan(baseRad * 0.5) * Math.pow(1.2 / Math.max(0.42, aspect), 0.56)) * 180) / Math.PI);
+      if (Math.abs(cam.fov - wantFov) > 0.1) {
+        cam.fov += (wantFov - cam.fov) * Math.min(1, 6 * dt);
+        cam.updateProjectionMatrix();
+      }
     }
   }
 
@@ -1206,8 +1214,9 @@ export class BekicotCharacterStage {
       dirZ * camR + rightZ * sway
     );
 
+    const isPortrait = cam instanceof THREE.PerspectiveCamera && (cam.aspect || 1.6) < 1.0;
     const lookR = BAY_RADIUS - 0.45;
-    this.tmpLook.set(dirX * lookR, 1.12 + midArc * 0.28, dirZ * lookR);
+    this.tmpLook.set(dirX * lookR, (isPortrait ? 0.72 : 1.12) + midArc * 0.28, dirZ * lookR);
     cam.lookAt(this.tmpLook);
 
     this.camKeyLight.position.set(
@@ -1239,8 +1248,9 @@ export class BekicotCharacterStage {
     const sway = (1 - moveBlend) * Math.sin(elapsed * 0.45) * 0.22;
     const bobY = Math.cos(elapsed * 0.55) * 0.05;
 
-    cam.position.set(focusX + sway, 2.28 + moveBlend * 0.38 + bobY, 6.75 + moveBlend * 1.45);
-    this.tmpLook.set(focusX, 0.96, -0.45);
+    const isPortrait = cam instanceof THREE.PerspectiveCamera && (cam.aspect || 1.6) < 1.0;
+    cam.position.set(focusX + sway, (isPortrait ? 2.48 : 2.28) + moveBlend * 0.38 + bobY, (isPortrait ? 7.65 : 6.75) + moveBlend * 1.45);
+    this.tmpLook.set(focusX, isPortrait ? 0.56 : 0.96, -0.45);
     cam.lookAt(this.tmpLook);
 
     this.camKeyLight.position.set(focusX + 3.2, 4.1, 4.8);

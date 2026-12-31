@@ -85,18 +85,29 @@ const prodHtml = `<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#081224">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Crash Bekicot">
   <title>Crash Bekicot – 3D Kart Racing (Rogue Engine Edition)</title>
   <meta name="description" content="Balap kart 3D semi-realistis buatan Indonesia dengan 5 lintasan bioma (termasuk Ngarai Tirta dengan jembatan, terowongan, dan sungai), 4 kart bekicot 3D Blender, drift 3-tier, Air Trick 360°, item tempur, dan Kejuaraan Pulau Bekicot.">
   <style>
     html, body, #rogue-app {
       margin: 0;
+      padding: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
+      position: fixed;
+      inset: 0;
       -webkit-user-select: none;
       user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior: none;
+      touch-action: none;
       background: #081224;
       overflow: hidden;
-      position: relative;
     }
   </style>
 </head>

@@ -15,10 +15,12 @@ import {
   getCharacterById,
   getTrackById,
   getVehicleById,
+  isMobileTouchDevice,
   ITEM_META,
   pickCharacterBark,
   QualityId,
   SaveData,
+  TouchSteerMode,
   TRACK_LIST,
   TrackId,
   VehicleId,
@@ -28,10 +30,16 @@ import { KartState } from "./BekicotKartPhysics";
 import { TrackSplineData } from "./TrackSpline";
 
 export interface TouchInputState {
+  active: boolean;
+  autoGas: boolean;
   left: boolean;
   right: boolean;
+  steer: number;
+  analogSteer: boolean;
+  gas: boolean;
   drift: boolean;
   brake: boolean;
+  rearView: boolean;
   itemQueued: boolean;
 }
 
@@ -54,6 +62,8 @@ export interface UIActions {
   onSelectVehicle: (vehicleId: VehicleId) => void;
   onSelectDifficulty: (diff: DifficultyId) => void;
   onSelectQuality: (q: QualityId) => void;
+  onSelectTouchSteerMode: (mode: TouchSteerMode) => void;
+  onToggleAutoGas: (enabled: boolean) => void;
   onStartRace: () => void;
   onNextCupRound: () => void;
   onResume: () => void;
@@ -71,7 +81,19 @@ export class BekicotUI {
   private root: HTMLDivElement;
   private styleEl: HTMLStyleElement;
   private actions: UIActions;
-  public touch: TouchInputState = { left: false, right: false, drift: false, brake: false, itemQueued: false };
+  public touch: TouchInputState = {
+    active: false,
+    autoGas: true,
+    left: false,
+    right: false,
+    steer: 0,
+    analogSteer: false,
+    gas: false,
+    drift: false,
+    brake: false,
+    rearView: false,
+    itemQueued: false,
+  };
 
   // Cached DOM refs
   private loadingEl!: HTMLDivElement;
@@ -140,10 +162,22 @@ export class BekicotUI {
   private boostFillEl!: HTMLElement;
   private boostLabelEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
+  private fsBtnEl!: HTMLButtonElement;
   private gpPillEl!: HTMLButtonElement;
   private menuGpHintEl!: HTMLElement;
   private controlsHintEl!: HTMLElement;
   private hudPauseBtnEl!: HTMLButtonElement;
+  private touchWrapEl!: HTMLElement;
+  private touchSteerPadEl!: HTMLElement;
+  private touchLeftEl!: HTMLElement;
+  private touchRightEl!: HTMLElement;
+  private touchJoyBaseEl!: HTMLElement;
+  private touchJoyKnobEl!: HTMLElement;
+  private touchDriftBtnEl!: HTMLButtonElement;
+  private touchBrakeBtnEl!: HTMLButtonElement;
+  private touchGasBtnEl!: HTMLButtonElement;
+  private touchItemBtnEl!: HTMLButtonElement;
+  private touchRearBtnEl!: HTMLButtonElement;
   private menuTrackBadgeEl!: HTMLElement;
   private menuBestEl!: HTMLElement;
   private trackGridWrapEl!: HTMLElement;
@@ -156,7 +190,10 @@ export class BekicotUI {
   private startBtnEl!: HTMLButtonElement;
   private confettiEl!: HTMLDivElement;
 
-  private inputMode: "keyboard" | "gamepad" = "keyboard";
+  private inputMode: "keyboard" | "gamepad" | "touch" = "keyboard";
+  private isTouchCapable = false;
+  private isCountdownActive = false;
+  private touchSteerMode: TouchSteerMode = "buttons";
   private gpConnected = false;
   private gpName = "";
   private gpLabels: GamepadButtonLabels = {
@@ -183,6 +220,12 @@ export class BekicotUI {
   private resultFocusIdx = 0;
   private confirmFocusIdx = 1; // 0 = cancel, 1 = confirm
   private onPointerClearFocus: (() => void) | null = null;
+  private onContextMenuBlock: ((e: Event) => void) | null = null;
+  private onTouchWindowBlur: (() => void) | null = null;
+  private onFsChange: (() => void) | null = null;
+  private steerPointerId: number | null = null;
+  private joyPointerId: number | null = null;
+  private btnPointers = new Map<string, number>();
 
   private mapBounds = { minX: -120, maxX: 120, minZ: -100, maxZ: 70 };
   private trackPoints2D: { x: number; y: number }[] = [];
@@ -231,13 +274,22 @@ export class BekicotUI {
     container.appendChild(this.root);
 
     this.bindRefs();
+    this.isTouchCapable = isMobileTouchDevice();
+    this.touch.active = this.isTouchCapable;
+    this.touch.autoGas = save.autoGas;
+    this.touchSteerMode = save.touchSteerMode;
+    if (this.isTouchCapable) {
+      this.inputMode = "touch";
+      this.root.classList.add("bk-touch-mode");
+    }
     this.setMinimapTrack(track);
     this.wireEvents();
     this.syncMenuSelection(save);
+    this.syncTouchLayout();
   }
 
   private buildHTML(save: SaveData): string {
-    const isCoarse = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    const isCoarse = isMobileTouchDevice();
 
     const trackCards = TRACK_LIST.map(
       (t) => `
@@ -301,9 +353,10 @@ export class BekicotUI {
           </div>
           <div class="bk-top-actions">
             <button id="bk-btn-gamepad" class="bk-icon-pill bk-gp-pill bk-hidden" type="button" title="Lihat tombol Gamepad">🎮 Gamepad</button>
-            <button id="bk-btn-settings" class="bk-icon-pill" type="button">⚙️ Pengaturan</button>
-            <button id="bk-btn-help" class="bk-icon-pill" type="button">❓ Cara Main</button>
-            <button id="bk-btn-mute" class="bk-icon-pill" type="button">${save.muted ? "🔇 Bisu" : "🔊 Audio"}</button>
+            <button id="bk-btn-fs" class="bk-icon-pill ${isCoarse ? "" : "bk-hidden"}" type="button" title="Layar Penuh">⛶</button>
+            <button id="bk-btn-settings" class="bk-icon-pill" type="button">⚙️ <span class="bk-pill-lbl">Pengaturan</span></button>
+            <button id="bk-btn-help" class="bk-icon-pill" type="button">❓ <span class="bk-pill-lbl">Cara Main</span></button>
+            <button id="bk-btn-mute" class="bk-icon-pill" type="button">${save.muted ? `🔇 <span class="bk-pill-lbl">Bisu</span>` : `🔊 <span class="bk-pill-lbl">Audio</span>`}</button>
           </div>
         </div>
 
@@ -458,6 +511,17 @@ export class BekicotUI {
           <h2>⚙️ PENGATURAN</h2>
           <div class="bk-section-title" style="text-align:left;margin-top:10px;">Kualitas Grafis</div>
           <div class="bk-diff-row" id="bk-qual-row">${qualHtml}</div>
+          <div class="bk-section-title" style="text-align:left;margin-top:10px;">Kontrol Sentuh (Mobile)</div>
+          <div class="bk-row-2col bk-mobile-cfg-row">
+            <div class="bk-diff-row bk-2col-row" id="bk-tsteer-row">
+              <button class="bk-tsteer-btn" data-tsteer="buttons" type="button">◀ ▶ Panah</button>
+              <button class="bk-tsteer-btn" data-tsteer="joystick" type="button">🕹️ Joystick</button>
+            </div>
+            <div class="bk-diff-row bk-2col-row" id="bk-autogas-row">
+              <button class="bk-autogas-btn" data-autogas="1" type="button">⚡ Auto-Gas</button>
+              <button class="bk-autogas-btn" data-autogas="0" type="button">🦶 Manual</button>
+            </div>
+          </div>
           <div class="bk-vol-row bk-settings-vol">
             <label id="bk-vol-music-wrap">🎵 Musik <input id="bk-vol-music" type="range" min="0" max="100" value="${Math.round(save.musicVol * 100)}"></label>
             <label id="bk-vol-sfx-wrap">🔊 SFX <input id="bk-vol-sfx" type="range" min="0" max="100" value="${Math.round(save.sfxVol * 100)}"></label>
@@ -519,13 +583,26 @@ export class BekicotUI {
 
         <div class="bk-touch-wrap ${isCoarse ? "" : "bk-hidden"}" id="bk-touch-wrap">
           <div class="bk-touch-left">
-            <button id="bk-t-left" type="button">◀</button>
-            <button id="bk-t-right" type="button">▶</button>
+            <div class="bk-t-steer-pad" id="bk-t-steer-pad" aria-label="Stir Kiri dan Kanan">
+              <div class="bk-t-dir" id="bk-t-left">◀</div>
+              <div class="bk-t-dir-sep"></div>
+              <div class="bk-t-dir" id="bk-t-right">▶</div>
+            </div>
+            <div class="bk-t-joy-base bk-hidden" id="bk-t-joystick" aria-label="Joystick Stir Analog">
+              <div class="bk-t-joy-ring"></div>
+              <div class="bk-t-joy-knob" id="bk-t-joy-knob"></div>
+            </div>
           </div>
           <div class="bk-touch-right">
-            <button id="bk-t-item" type="button">ITEM</button>
-            <button id="bk-t-brake" type="button">REM</button>
-            <button id="bk-t-drift" type="button">DRIFT</button>
+            <div class="bk-touch-right-top">
+              <button id="bk-t-rear" class="bk-t-btn bk-t-rear" type="button" aria-label="Spion Belakang">👁️<small>SPION</small></button>
+              <button id="bk-t-item" class="bk-t-btn bk-t-item" type="button" aria-label="Pakai Item"><span class="bk-ti-ico">🎁</span><small>ITEM</small></button>
+            </div>
+            <div class="bk-touch-right-bot">
+              <button id="bk-t-brake" class="bk-t-btn bk-t-brake" type="button">REM</button>
+              <button id="bk-t-gas" class="bk-t-btn bk-t-gas bk-hidden" type="button">GAS</button>
+              <button id="bk-t-drift" class="bk-t-btn bk-t-drift" type="button"><span>DRIFT</span><small>TRICK</small></button>
+            </div>
           </div>
         </div>
       </div>
@@ -539,6 +616,7 @@ export class BekicotUI {
             <label id="bk-p-sfx-wrap">🔊 SFX <input id="bk-p-sfx" type="range" min="0" max="100" value="${Math.round(save.sfxVol * 100)}"></label>
           </div>
           <button id="bk-p-resume" class="bk-btn-primary" type="button">▶ Lanjut Balapan</button>
+          <button id="bk-p-fs" class="bk-btn-ghost ${isCoarse ? "" : "bk-hidden"}" type="button">⛶ Layar Penuh</button>
           <button id="bk-p-restart" class="bk-btn-ghost" type="button">↻ Ulangi Balapan (R)</button>
           <button id="bk-p-menu" class="bk-btn-ghost" type="button">🏠 Kembali ke Menu</button>
         </div>
@@ -583,6 +661,7 @@ export class BekicotUI {
             <li><b>Ngarai Tirta (Trek Panjang):</b> Lintasi Jembatan Gantung &amp; Viaduk Batu, Terowongan Gua &amp; Terowongan Bawah Air, serta Zona Arung Air (pakai Boost agar meluncur tanpa hambatan air!).</li>
             <li><b>Spion Belakang (C / Q):</b> Tahan untuk melihat rival atau misil yang mengejar di belakangmu.</li>
             <li><b>🎮 Gamepad / Controller:</b> <b>Left Stick / D-Pad</b> Stir &amp; Navigasi Menu · <b>RT / A</b> (R2 / ✕) Gas · <b>LT / B</b> (L2 / ○) Rem · <b>LB / RB</b> (L1 / R1) Drift &amp; Air Trick · <b>X</b> (□) Item (<b>LT+X</b> taruh TNT di belakang) · <b>Y</b> (△) Spion · <b>Start</b> Jeda · <b>Back</b> Ulangi. <i>(Jika gamepad sudah tercolok namun belum terdeteksi, tekan tombol apa saja di gamepad agar browser mengenalinya.)</i></li>
+            <li><b>📱 Kontrol Mobile / Layar Sentuh:</b> Geser jari di pad <b>◀ ▶</b> (atau pilih <b>Joystick Analog</b> di Pengaturan) untuk stir · <b>Auto-Gas</b> aktif otomatis saat balapan (bisa diubah ke Manual) · Saat hitungan mundur <b>1</b>, tap tombol <b>🚀 START!</b> untuk Start Boost · Tahan <b>DRIFT</b> untuk drift &amp; Air Trick 360° · Tap <b>ITEM</b> (atau kotak item atas) untuk menembak (tahan <b>REM + ITEM</b> untuk taruh TNT di belakang) · Tahan <b>👁️ SPION</b> untuk melihat belakang · Geser kiri/kanan pada panggung 3D untuk ganti karakter/kart.</li>
           </ul>
           <button id="bk-help-close" class="bk-btn-primary" type="button">Siap Balapan!</button>
         </div>
@@ -672,10 +751,22 @@ export class BekicotUI {
     this.boostFillEl = this.root.querySelector("#bk-boost-fill")!;
     this.boostLabelEl = this.root.querySelector("#bk-boost-label")!;
     this.muteBtnEl = this.root.querySelector("#bk-btn-mute")!;
+    this.fsBtnEl = this.root.querySelector("#bk-btn-fs")!;
     this.gpPillEl = this.root.querySelector("#bk-btn-gamepad")!;
     this.menuGpHintEl = this.root.querySelector("#bk-menu-gp-hint")!;
     this.controlsHintEl = this.root.querySelector("#bk-controls-hint")!;
     this.hudPauseBtnEl = this.root.querySelector("#bk-hud-pause")!;
+    this.touchWrapEl = this.root.querySelector("#bk-touch-wrap")!;
+    this.touchSteerPadEl = this.root.querySelector("#bk-t-steer-pad")!;
+    this.touchLeftEl = this.root.querySelector("#bk-t-left")!;
+    this.touchRightEl = this.root.querySelector("#bk-t-right")!;
+    this.touchJoyBaseEl = this.root.querySelector("#bk-t-joystick")!;
+    this.touchJoyKnobEl = this.root.querySelector("#bk-t-joy-knob")!;
+    this.touchDriftBtnEl = this.root.querySelector("#bk-t-drift")!;
+    this.touchBrakeBtnEl = this.root.querySelector("#bk-t-brake")!;
+    this.touchGasBtnEl = this.root.querySelector("#bk-t-gas")!;
+    this.touchItemBtnEl = this.root.querySelector("#bk-t-item")!;
+    this.touchRearBtnEl = this.root.querySelector("#bk-t-rear")!;
     this.menuTrackBadgeEl = this.root.querySelector("#bk-menu-track-badge")!;
     this.menuBestEl = this.root.querySelector("#bk-menu-best")!;
     this.trackGridWrapEl = this.root.querySelector("#bk-track-wrap")!;
@@ -822,9 +913,23 @@ export class BekicotUI {
         if (q) this.actions.onSelectQuality(q);
       });
     });
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-tsteer-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.tsteer as TouchSteerMode;
+        if (mode) this.actions.onSelectTouchSteerMode(mode);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-autogas-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const enabled = btn.dataset.autogas === "1";
+        this.actions.onToggleAutoGas(enabled);
+      });
+    });
 
     this.root.querySelector("#bk-btn-start")?.addEventListener("click", () => this.actions.onStartRace());
     this.root.querySelector("#bk-btn-mute")?.addEventListener("click", () => this.actions.onToggleMute());
+    this.root.querySelector("#bk-btn-fs")?.addEventListener("click", () => this.toggleFullscreen());
+    this.root.querySelector("#bk-p-fs")?.addEventListener("click", () => this.toggleFullscreen());
     this.root.querySelector("#bk-btn-settings")?.addEventListener("click", () => this.setSettingsOpen(true));
     this.root.querySelector("#bk-settings-mute")?.addEventListener("click", () => this.actions.onToggleMute());
     this.root.querySelector("#bk-settings-close")?.addEventListener("click", () => this.setSettingsOpen(false));
@@ -833,10 +938,26 @@ export class BekicotUI {
     this.root.querySelector("#bk-help-close")?.addEventListener("click", () => this.setHelpOpen(false));
     this.root.querySelector("#bk-hud-pause")?.addEventListener("click", () => this.actions.onPauseClick());
 
-    this.onPointerClearFocus = () => {
-      if (this.gpFocusVisible) this.clearGamepadFocus();
+    // Prevent long-press mobile context menus across the game overlay
+    this.onContextMenuBlock = (e: Event) => {
+      e.preventDefault();
     };
-    this.root.addEventListener("pointerdown", this.onPointerClearFocus, { passive: true });
+    this.root.addEventListener("contextmenu", this.onContextMenuBlock);
+
+    this.onPointerClearFocus = (e?: PointerEvent) => {
+      if (this.gpFocusVisible) this.clearGamepadFocus();
+      if (e && e.pointerType === "touch") {
+        this.enableTouchMode();
+      }
+    };
+    this.root.addEventListener("pointerdown", this.onPointerClearFocus as EventListener, { passive: true });
+
+    this.onTouchWindowBlur = () => this.clearTouchInput();
+    window.addEventListener("blur", this.onTouchWindowBlur);
+
+    this.onFsChange = () => this.syncFullscreenButton();
+    document.addEventListener("fullscreenchange", this.onFsChange);
+    this.syncFullscreenButton();
 
     this.root.querySelector("#bk-p-resume")?.addEventListener("click", () => this.actions.onResume());
     this.root.querySelector("#bk-p-restart")?.addEventListener("click", () => this.actions.onRestart());
@@ -861,26 +982,277 @@ export class BekicotUI {
     bindVol("#bk-vol-sfx", (v) => this.actions.onSfxVol(v), "#bk-p-sfx");
     bindVol("#bk-p-sfx", (v) => this.actions.onSfxVol(v), "#bk-vol-sfx");
 
-    const bindHold = (id: string, key: "left" | "right" | "drift" | "brake") => {
-      const btn = this.root.querySelector<HTMLButtonElement>(id);
-      if (!btn) return;
-      const set = (v: boolean) => (e: Event) => {
-        e.preventDefault();
-        this.touch[key] = v;
+    // Swipe Left/Right on 3D Character & Vehicle Showcase stages for natural mobile browsing!
+    const bindStageSwipe = (el: HTMLElement, onSwipe: (dir: number) => void) => {
+      let startX = 0;
+      let startY = 0;
+      let swipeId: number | null = null;
+      let fired = false;
+      el.addEventListener("pointerdown", (e: PointerEvent) => {
+        if (e.pointerType !== "touch") return;
+        const target = e.target as HTMLElement | null;
+        if (target && target.closest("button, input, .bk-dock")) return;
+        swipeId = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        fired = false;
+      });
+      el.addEventListener("pointermove", (e: PointerEvent) => {
+        if (swipeId !== e.pointerId || fired) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          fired = true;
+          onSwipe(dx < 0 ? 1 : -1);
+        }
+      });
+      const reset = (e: PointerEvent) => {
+        if (swipeId === e.pointerId) swipeId = null;
       };
-      btn.addEventListener("pointerdown", set(true));
-      btn.addEventListener("pointerup", set(false));
-      btn.addEventListener("pointercancel", set(false));
-      btn.addEventListener("pointerleave", set(false));
+      el.addEventListener("pointerup", reset);
+      el.addEventListener("pointercancel", reset);
     };
-    bindHold("#bk-t-left", "left");
-    bindHold("#bk-t-right", "right");
-    bindHold("#bk-t-drift", "drift");
-    bindHold("#bk-t-brake", "brake");
-    this.root.querySelector("#bk-t-item")?.addEventListener("pointerdown", (e) => {
+    bindStageSwipe(this.stepCharEl, (dir) => this.cycleCharacter(dir));
+    bindStageSwipe(this.stepVehEl, (dir) => this.cycleVehicle(dir));
+
+    // --- PRO MULTI-TOUCH RACING CONTROLS ---
+    // 1A. Slide-friendly unified Left/Right Steering Pad (supports sliding thumb smoothly without lifting!)
+    const updateSteerPad = (clientX: number) => {
+      const rect = this.touchSteerPadEl.getBoundingClientRect();
+      const mid = rect.left + rect.width * 0.5;
+      const isRight = clientX >= mid;
+      this.touch.left = !isRight;
+      this.touch.right = isRight;
+      this.touch.steer = isRight ? 1 : -1;
+      this.touch.analogSteer = false;
+      this.touchLeftEl.classList.toggle("pressed", !isRight);
+      this.touchRightEl.classList.toggle("pressed", isRight);
+    };
+    const releaseSteerPad = () => {
+      this.steerPointerId = null;
+      this.touch.left = false;
+      this.touch.right = false;
+      if (!this.touch.analogSteer) this.touch.steer = 0;
+      this.touchLeftEl.classList.remove("pressed");
+      this.touchRightEl.classList.remove("pressed");
+    };
+    this.touchSteerPadEl.addEventListener("pointerdown", (e: PointerEvent) => {
       e.preventDefault();
-      this.touch.itemQueued = true;
+      this.enableTouchMode();
+      this.steerPointerId = e.pointerId;
+      try { this.touchSteerPadEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      updateSteerPad(e.clientX);
     });
+    this.touchSteerPadEl.addEventListener("pointermove", (e: PointerEvent) => {
+      if (this.steerPointerId !== e.pointerId) return;
+      e.preventDefault();
+      updateSteerPad(e.clientX);
+    });
+    this.touchSteerPadEl.addEventListener("pointerup", (e: PointerEvent) => {
+      if (this.steerPointerId === e.pointerId) releaseSteerPad();
+    });
+    this.touchSteerPadEl.addEventListener("pointercancel", (e: PointerEvent) => {
+      if (this.steerPointerId === e.pointerId) releaseSteerPad();
+    });
+    this.touchSteerPadEl.addEventListener("lostpointercapture", () => {
+      if (this.steerPointerId !== null) releaseSteerPad();
+    });
+
+    // 1B. Analog Virtual Joystick (smooth continuous -1..+1 steering with deadzone & spring return!)
+    const updateJoystick = (clientX: number, clientY: number) => {
+      const rect = this.touchJoyBaseEl.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = Math.max(32, rect.width * 0.36);
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      const clampedDist = Math.min(maxR, dist);
+      const ang = dist > 0.001 ? Math.atan2(dy, dx) : 0;
+      const kx = Math.cos(ang) * clampedDist;
+      const ky = Math.sin(ang) * clampedDist * 0.42;
+      this.touchJoyKnobEl.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0)`;
+
+      const rawX = Math.max(-1, Math.min(1, dx / maxR));
+      const mag = Math.abs(rawX);
+      const deadzone = 0.10;
+      let steerVal = 0;
+      if (mag > deadzone) {
+        const norm = Math.min(1, (mag - deadzone) / (1 - deadzone));
+        steerVal = (rawX < 0 ? -1 : 1) * norm * (0.70 + 0.30 * norm);
+      }
+      this.touch.steer = steerVal;
+      this.touch.analogSteer = true;
+      this.touch.left = steerVal < -0.25;
+      this.touch.right = steerVal > 0.25;
+    };
+    const releaseJoystick = () => {
+      this.joyPointerId = null;
+      this.touch.steer = 0;
+      this.touch.analogSteer = false;
+      this.touch.left = false;
+      this.touch.right = false;
+      this.touchJoyKnobEl.style.transform = "translate3d(0, 0, 0)";
+      this.touchJoyBaseEl.classList.remove("pressed");
+    };
+    this.touchJoyBaseEl.addEventListener("pointerdown", (e: PointerEvent) => {
+      e.preventDefault();
+      this.enableTouchMode();
+      this.joyPointerId = e.pointerId;
+      this.touchJoyBaseEl.classList.add("pressed");
+      try { this.touchJoyBaseEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      updateJoystick(e.clientX, e.clientY);
+    });
+    this.touchJoyBaseEl.addEventListener("pointermove", (e: PointerEvent) => {
+      if (this.joyPointerId !== e.pointerId) return;
+      e.preventDefault();
+      updateJoystick(e.clientX, e.clientY);
+    });
+    this.touchJoyBaseEl.addEventListener("pointerup", (e: PointerEvent) => {
+      if (this.joyPointerId === e.pointerId) releaseJoystick();
+    });
+    this.touchJoyBaseEl.addEventListener("pointercancel", (e: PointerEvent) => {
+      if (this.joyPointerId === e.pointerId) releaseJoystick();
+    });
+    this.touchJoyBaseEl.addEventListener("lostpointercapture", () => {
+      if (this.joyPointerId !== null) releaseJoystick();
+    });
+
+    // 2. Multi-touch pointer-captured right-hand action buttons (never drop mid-drift!)
+    const bindCaptureHold = (btn: HTMLButtonElement, key: "drift" | "brake" | "gas" | "rearView") => {
+      const release = (e?: PointerEvent) => {
+        if (e && this.btnPointers.get(key) !== e.pointerId) return;
+        this.btnPointers.delete(key);
+        this.touch[key] = false;
+        btn.classList.remove("pressed");
+      };
+      btn.addEventListener("pointerdown", (e: PointerEvent) => {
+        e.preventDefault();
+        this.enableTouchMode();
+        this.btnPointers.set(key, e.pointerId);
+        this.touch[key] = true;
+        btn.classList.add("pressed");
+        try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      });
+      btn.addEventListener("pointerup", release);
+      btn.addEventListener("pointercancel", release);
+      btn.addEventListener("lostpointercapture", () => release());
+    };
+    bindCaptureHold(this.touchDriftBtnEl, "drift");
+    bindCaptureHold(this.touchBrakeBtnEl, "brake");
+    bindCaptureHold(this.touchGasBtnEl, "gas");
+    bindCaptureHold(this.touchRearBtnEl, "rearView");
+
+    // 3. Item tap button (+ tapping top HUD item box directly also uses item on touch!)
+    const triggerItemTap = (e: PointerEvent) => {
+      e.preventDefault();
+      this.enableTouchMode();
+      this.touch.itemQueued = true;
+      this.touchItemBtnEl.classList.add("pressed");
+      window.setTimeout(() => this.touchItemBtnEl.classList.remove("pressed"), 140);
+    };
+    this.touchItemBtnEl.addEventListener("pointerdown", triggerItemTap);
+    this.hudItemBoxEl.addEventListener("pointerdown", (e: PointerEvent) => {
+      if (e.pointerType === "touch" || this.touch.active) triggerItemTap(e);
+    });
+  }
+
+  public enableTouchMode() {
+    this.isTouchCapable = true;
+    this.touch.active = true;
+    this.inputMode = "touch";
+    this.root.classList.add("bk-touch-mode");
+    this.syncTouchLayout();
+    this.refreshInputPrompts();
+  }
+
+  public clearTouchInput() {
+    this.steerPointerId = null;
+    this.joyPointerId = null;
+    this.btnPointers.clear();
+    this.touch.left = false;
+    this.touch.right = false;
+    this.touch.steer = 0;
+    this.touch.analogSteer = false;
+    this.touch.gas = false;
+    this.touch.drift = false;
+    this.touch.brake = false;
+    this.touch.rearView = false;
+    this.touch.itemQueued = false;
+    this.touchLeftEl?.classList.remove("pressed");
+    this.touchRightEl?.classList.remove("pressed");
+    this.touchJoyBaseEl?.classList.remove("pressed");
+    if (this.touchJoyKnobEl) this.touchJoyKnobEl.style.transform = "translate3d(0, 0, 0)";
+    this.touchDriftBtnEl?.classList.remove("pressed");
+    this.touchBrakeBtnEl?.classList.remove("pressed");
+    this.touchGasBtnEl?.classList.remove("pressed");
+    this.touchRearBtnEl?.classList.remove("pressed");
+    this.touchItemBtnEl?.classList.remove("pressed");
+  }
+
+  public setCountdownActive(active: boolean) {
+    this.isCountdownActive = active;
+    this.syncTouchLayout();
+  }
+
+  private syncTouchLayout() {
+    const showTouch = this.touch.active && !(this.inputMode === "gamepad" && this.gpConnected);
+    this.root.classList.toggle("bk-touch-mode", showTouch);
+    this.touchWrapEl.classList.toggle("bk-hidden", !showTouch);
+    this.controlsHintEl.classList.toggle("bk-hidden", showTouch);
+
+    // Steering mode: slide-pad buttons vs analog joystick
+    const useJoy = this.touchSteerMode === "joystick";
+    this.touchSteerPadEl.classList.toggle("bk-hidden", useJoy);
+    this.touchJoyBaseEl.classList.toggle("bk-hidden", !useJoy);
+
+    // Gas / Start-Boost pedal: visible whenever Manual Gas is chosen OR during 3-2-1 Countdown (for Start Boost!)
+    const showGasBtn = !this.touch.autoGas || this.isCountdownActive;
+    this.touchGasBtnEl.classList.toggle("bk-hidden", !showGasBtn);
+    this.touchGasBtnEl.classList.toggle("bk-t-startboost", this.isCountdownActive);
+    if (this.isCountdownActive) {
+      this.touchGasBtnEl.innerHTML = `🚀<span>GAS 1!</span>`;
+    } else {
+      this.touchGasBtnEl.innerHTML = `GAS`;
+    }
+
+    // Fullscreen pill visible on touch devices or when fullscreen API exists on compact screens
+    const canFs =
+      typeof document !== "undefined" &&
+      (!!document.fullscreenEnabled || !!(document as unknown as { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled);
+    const showFs = canFs && (this.isTouchCapable || window.innerWidth <= 960);
+    this.fsBtnEl.classList.toggle("bk-hidden", !showFs);
+    this.root.querySelector("#bk-p-fs")?.classList.toggle("bk-hidden", !showFs);
+  }
+
+  private syncFullscreenButton() {
+    const isFs = !!(document.fullscreenElement || (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement);
+    if (this.fsBtnEl) this.fsBtnEl.textContent = isFs ? "🗗" : "⛶";
+    const pFs = this.root.querySelector<HTMLButtonElement>("#bk-p-fs");
+    if (pFs) pFs.textContent = isFs ? "🗗 Keluar Layar Penuh" : "⛶ Layar Penuh (Landscape)";
+  }
+
+  private async toggleFullscreen() {
+    try {
+      const docEl = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+      const doc = document as Document & { webkitExitFullscreen?: () => Promise<void>; webkitFullscreenElement?: Element };
+      const isFs = !!(document.fullscreenElement || doc.webkitFullscreenElement);
+      if (!isFs) {
+        if (docEl.requestFullscreen) await docEl.requestFullscreen();
+        else if (docEl.webkitRequestFullscreen) await docEl.webkitRequestFullscreen();
+        // Best-effort landscape orientation lock on Android Chrome (safely ignored on desktop/iOS)
+        const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+        if (this.isTouchCapable && orient && typeof orient.lock === "function") {
+          orient.lock("landscape").catch(() => {});
+        }
+      } else {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // iOS Safari or browser policy blocked fullscreen; stay graceful
+    }
+    this.syncFullscreenButton();
   }
 
   private activeCharId: CharacterId = "turbo";
@@ -1005,6 +1377,11 @@ export class BekicotUI {
     this.root.querySelectorAll<HTMLButtonElement>(".bk-veh-card").forEach((b) => b.classList.toggle("active", b.dataset.veh === save.vehicleId));
     this.root.querySelectorAll<HTMLButtonElement>(".bk-diff-btn").forEach((b) => b.classList.toggle("active", b.dataset.diff === save.diff));
     this.root.querySelectorAll<HTMLButtonElement>(".bk-qual-btn").forEach((b) => b.classList.toggle("active", b.dataset.qual === save.quality));
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-tsteer-btn").forEach((b) => b.classList.toggle("active", b.dataset.tsteer === save.touchSteerMode));
+    this.root.querySelectorAll<HTMLButtonElement>(".bk-autogas-btn").forEach((b) => b.classList.toggle("active", (b.dataset.autogas === "1") === save.autoGas));
+    this.touchSteerMode = save.touchSteerMode;
+    this.touch.autoGas = save.autoGas;
+    this.syncTouchLayout();
 
     const selChar = getCharacterById(save.charId);
     const selVeh = getVehicleById(save.vehicleId);
@@ -1052,7 +1429,7 @@ export class BekicotUI {
     this.cupInfoEl.classList.toggle("bk-hidden", save.mode !== "cup");
     this.refreshInputPrompts();
 
-    this.muteBtnEl.textContent = save.muted ? "🔇 Bisu" : "🔊 Audio";
+    this.muteBtnEl.innerHTML = save.muted ? `🔇 <span class="bk-pill-lbl">Bisu</span>` : `🔊 <span class="bk-pill-lbl">Audio</span>`;
     this.settingsMuteBtnEl.textContent = save.muted ? "🔇 Audio: Bisu (Klik Aktifkan)" : "🔊 Audio: Aktif (Klik Bisukan)";
 
     const best = save.bestRace[`${save.trackId}_${save.diff}`];
@@ -1092,37 +1469,53 @@ export class BekicotUI {
     this.refreshInputPrompts();
   }
 
-  public setInputMode(mode: "keyboard" | "gamepad") {
+  public setInputMode(mode: "keyboard" | "gamepad" | "touch") {
     if (this.inputMode === mode) return;
     this.inputMode = mode;
-    if (mode === "keyboard") this.clearGamepadFocus();
+    if (mode !== "gamepad") this.clearGamepadFocus();
+    if (mode === "touch") {
+      this.isTouchCapable = true;
+      this.touch.active = true;
+    } else if (mode === "keyboard" && !this.isTouchCapable) {
+      this.touch.active = false;
+    }
+    this.syncTouchLayout();
     this.refreshInputPrompts();
   }
 
   private refreshInputPrompts() {
     const gp = this.inputMode === "gamepad" && this.gpConnected;
+    const tc = this.touch.active && !gp;
     const l = this.gpLabels;
 
     this.startBtnEl.innerHTML =
       this.currentMode === "cup"
-        ? `🏆 MULAI KEJUARAAN <span>(${gp ? `${l.confirm} / ${l.start}` : "ENTER"})</span>`
+        ? tc
+          ? `🏆 MULAI KEJUARAAN`
+          : `🏆 MULAI KEJUARAAN <span>(${gp ? `${l.confirm} / ${l.start}` : "ENTER"})</span>`
+        : tc
+        ? `🏁 MULAI BALAPAN`
         : `🏁 MULAI BALAPAN <span>(${gp ? `${l.confirm} / ${l.start}` : "ENTER"})</span>`;
 
     this.vehNextBtnEl.innerHTML =
       this.currentMode === "cup"
-        ? `Siap Kejuaraan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`
+        ? tc
+          ? `Siap Kejuaraan ▶`
+          : `Siap Kejuaraan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`
+        : tc
+        ? `Pilih Lintasan ▶`
         : `Pilih Lintasan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`;
 
     const cNext = this.root.querySelector<HTMLButtonElement>("#bk-char-next-step");
-    if (cNext) cNext.innerHTML = `Pilih Kendaraan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`;
+    if (cNext) cNext.innerHTML = tc ? `Pilih Kendaraan ▶` : `Pilih Kendaraan ▶ <span>(${gp ? l.confirm : "ENTER"})</span>`;
     const cBack = this.root.querySelector<HTMLButtonElement>("#bk-char-back");
-    if (cBack) cBack.textContent = gp ? `◀ Menu (${l.back})` : "◀ Menu Utama (Esc)";
+    if (cBack) cBack.textContent = gp ? `◀ Menu (${l.back})` : tc ? "◀ Menu" : "◀ Menu Utama (Esc)";
     const vBack = this.root.querySelector<HTMLButtonElement>("#bk-veh-back");
-    if (vBack) vBack.textContent = gp ? `◀ Karakter (${l.back})` : "◀ Karakter (Esc)";
+    if (vBack) vBack.textContent = gp ? `◀ Karakter (${l.back})` : tc ? "◀ Karakter" : "◀ Karakter (Esc)";
     const tBack = this.root.querySelector<HTMLButtonElement>("#bk-track-back");
-    if (tBack) tBack.textContent = gp ? `◀ Kendaraan (${l.back})` : "◀ Kendaraan (Esc)";
+    if (tBack) tBack.textContent = gp ? `◀ Kendaraan (${l.back})` : tc ? "◀ Kendaraan" : "◀ Kendaraan (Esc)";
 
-    this.hudPauseBtnEl.textContent = gp ? `⏸ Jeda (${l.start})` : "⏸ Jeda (Esc)";
+    this.hudPauseBtnEl.textContent = gp ? `⏸ Jeda (${l.start})` : tc ? "⏸" : "⏸ Jeda (Esc)";
 
     this.controlsHintEl.innerHTML = gp
       ? `🎮 <b>Stick / D-Pad</b> Stir · <b>${l.gas}</b> Gas · <b>${l.brake}</b> Rem · <b>${l.drift}</b> Drift &amp; Trick · <b>${l.item}</b> Item · <b>${l.rear}</b> Spion · <b>${l.start}</b> Jeda`
@@ -1456,6 +1849,11 @@ export class BekicotUI {
     this.hudEl.classList.toggle("bk-hidden", screen === "menu");
     this.pauseEl.classList.toggle("bk-hidden", screen !== "paused");
     this.resultEl.classList.toggle("bk-hidden", screen !== "result");
+    if (screen !== "racing") {
+      this.clearTouchInput();
+      this.isCountdownActive = false;
+    }
+    this.syncTouchLayout();
     if (screen !== "menu") {
       this.helpEl.classList.add("bk-hidden");
       this.settingsEl.classList.add("bk-hidden");
@@ -1646,8 +2044,9 @@ export class BekicotUI {
     }
 
     const useGpHints = this.inputMode === "gamepad" && this.gpConnected;
-    const itemBtnLbl = useGpHints ? this.gpLabels.item : "E";
-    const driftBtnLbl = useGpHints ? this.gpLabels.drift : "SPASI";
+    const useTouchHints = this.touch.active && !useGpHints;
+    const itemBtnLbl = useGpHints ? this.gpLabels.item : useTouchHints ? "TAP" : "E";
+    const driftBtnLbl = useGpHints ? this.gpLabels.drift : useTouchHints ? "DRIFT" : "SPASI";
 
     let itemIcon = "—";
     let itemName = "ITEM KOSONG";
@@ -1664,6 +2063,8 @@ export class BekicotUI {
       if (player.item === "tnt") {
         itemName = useGpHints
           ? `${this.gpLabels.item} Lempar · ${this.gpLabels.tntDrop} Taruh`
+          : useTouchHints
+          ? "TAP Lempar · REM+TAP Taruh"
           : meta.hint || `E · ${meta.name}`;
       } else {
         itemName = `${itemBtnLbl} · ${meta.name}`;
@@ -1686,9 +2087,28 @@ export class BekicotUI {
       this.hudItemBoxEl.classList.toggle("ready", itemClass === "ready");
     }
 
+    // Live mobile touch button feedback (shows current item emoji + drift tier glow + airborne TRICK cue!)
+    if (useTouchHints) {
+      this.touchItemBtnEl.classList.toggle("ready", itemClass === "ready");
+      this.touchItemBtnEl.classList.toggle("rolling", itemClass === "rolling");
+      const tiIco = this.touchItemBtnEl.querySelector<HTMLElement>(".bk-ti-ico");
+      const tiSub = this.touchItemBtnEl.querySelector<HTMLElement>("small");
+      if (tiIco) tiIco.textContent = itemClass ? itemIcon : "🎁";
+      if (tiSub) tiSub.textContent = itemCharges ? `ITEM ${itemCharges}` : itemClass === "rolling" ? "STOP!" : "ITEM";
+
+      const isAir = !player.grounded && player.airY > 0.4 && !player.airTricked;
+      const tier = player.drifting ? player.chargeLv : 0;
+      this.touchDriftBtnEl.classList.toggle("tier-1", tier === 1);
+      this.touchDriftBtnEl.classList.toggle("tier-2", tier === 2);
+      this.touchDriftBtnEl.classList.toggle("tier-3", tier === 3);
+      this.touchDriftBtnEl.classList.toggle("air-trick", isAir);
+      const dMain = this.touchDriftBtnEl.querySelector<HTMLElement>("span");
+      if (dMain) dMain.textContent = isAir ? "360°!" : "DRIFT";
+    }
+
     let boostW = "0%";
     let boostBg = "";
-    let boostLbl = `DRIFT (${driftBtnLbl})`;
+    let boostLbl = useTouchHints ? "TAHAN DRIFT" : `DRIFT (${driftBtnLbl})`;
     let boostCol = "#94a3b8";
     if (player.boostTime > 0) {
       boostW = `${Math.min(100, Math.round((player.boostTime / 1.8) * 100))}%`;
@@ -1876,9 +2296,22 @@ export class BekicotUI {
   }
 
   public dispose() {
+    this.clearTouchInput();
     if (this.onPointerClearFocus) {
-      this.root.removeEventListener("pointerdown", this.onPointerClearFocus);
+      this.root.removeEventListener("pointerdown", this.onPointerClearFocus as EventListener);
       this.onPointerClearFocus = null;
+    }
+    if (this.onContextMenuBlock) {
+      this.root.removeEventListener("contextmenu", this.onContextMenuBlock);
+      this.onContextMenuBlock = null;
+    }
+    if (this.onTouchWindowBlur) {
+      window.removeEventListener("blur", this.onTouchWindowBlur);
+      this.onTouchWindowBlur = null;
+    }
+    if (this.onFsChange) {
+      document.removeEventListener("fullscreenchange", this.onFsChange);
+      this.onFsChange = null;
     }
     this.root.remove();
     this.styleEl.remove();
@@ -1893,9 +2326,17 @@ const UI_CSS = `
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: #f8fafc;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
   z-index: 40;
 }
-#bk-ui-root * { box-sizing: border-box; }
+#bk-ui-root * {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+#bk-ui-root button { touch-action: manipulation; }
 .bk-hidden { display: none !important; }
 
 /* LOADING */
@@ -1933,7 +2374,7 @@ const UI_CSS = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 16px 22px 18px;
+  padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   background: linear-gradient(180deg, rgba(6, 14, 30, 0.38) 0%, rgba(6, 14, 30, 0.02) 34%, rgba(6, 14, 30, 0.10) 64%, rgba(6, 14, 30, 0.72) 100%);
 }
 .bk-overlay[data-step="character"],
@@ -2452,8 +2893,10 @@ const UI_CSS = `
 
 .bk-row-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .bk-diff-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-.bk-diff-btn, .bk-qual-btn {
-  padding: 6px 4px;
+.bk-2col-row { grid-template-columns: repeat(2, 1fr); }
+.bk-mobile-cfg-row { gap: 8px; }
+.bk-diff-btn, .bk-qual-btn, .bk-tsteer-btn, .bk-autogas-btn {
+  padding: 7px 5px;
   border-radius: 9px;
   background: rgba(30, 41, 59, 0.7);
   border: 2px solid rgba(255, 255, 255, 0.08);
@@ -2462,7 +2905,7 @@ const UI_CSS = `
   font-size: 11.5px;
   cursor: pointer;
 }
-.bk-diff-btn.active, .bk-qual-btn.active { border-color: #38bdf8; background: rgba(56, 189, 248, 0.2); color: #fff; }
+.bk-diff-btn.active, .bk-qual-btn.active, .bk-tsteer-btn.active, .bk-autogas-btn.active { border-color: #38bdf8; background: rgba(56, 189, 248, 0.2); color: #fff; }
 
 .bk-vol-row { display: flex; gap: 12px; margin-top: 9px; font-size: 11.5px; color: #cbd5e1; }
 .bk-vol-row label { flex: 1; display: flex; align-items: center; gap: 6px; font-weight: 600; }
@@ -2500,7 +2943,15 @@ const UI_CSS = `
 
 /* HUD */
 .bk-hud { position: absolute; inset: 0; pointer-events: none; }
-.bk-hud-top { position: absolute; top: 14px; left: 16px; display: flex; gap: 7px; flex-wrap: wrap; }
+.bk-hud-top {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(14px, env(safe-area-inset-left));
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 190px);
+}
 .bk-pill {
   background: rgba(10, 18, 34, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -2518,7 +2969,7 @@ const UI_CSS = `
 
 .bk-item-box {
   position: absolute;
-  top: 14px;
+  top: max(12px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   min-width: 118px;
@@ -2528,6 +2979,8 @@ const UI_CSS = `
   border-radius: 16px;
   padding: 6px 10px;
   text-align: center;
+  pointer-events: auto;
+  cursor: pointer;
 }
 .bk-item-charges {
   position: absolute;
@@ -2568,8 +3021,8 @@ const UI_CSS = `
 
 #bk-minimap {
   position: absolute;
-  top: 14px;
-  right: 16px;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
   width: 156px;
   height: 156px;
   background: rgba(10, 18, 34, 0.82);
@@ -2720,13 +3173,16 @@ const UI_CSS = `
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   overflow: hidden;
 }
 .bk-modal-card {
   position: relative;
   z-index: 2;
   width: min(560px, 100%);
+  max-height: min(90dvh, 92vh);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: rgba(15, 23, 42, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 18px;
@@ -2786,18 +3242,378 @@ const UI_CSS = `
   100% { transform: translateY(110vh) rotate(680deg); opacity: 0.6; }
 }
 
-/* TOUCH CONTROLS */
-.bk-touch-wrap { position: absolute; inset: auto 14px 16px 14px; display: flex; justify-content: space-between; pointer-events: none; }
-.bk-touch-left, .bk-touch-right { display: flex; gap: 10px; pointer-events: auto; }
-.bk-touch-wrap button {
-  width: 64px;
-  height: 64px;
+/* PRO MULTI-TOUCH CONTROLS & MOBILE HUD REFLOW */
+.bk-touch-wrap {
+  position: absolute;
+  inset: auto max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+  z-index: 15;
+}
+.bk-touch-left, .bk-touch-right {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* Unified Slide-Friendly Steer Pad */
+.bk-t-steer-pad {
+  display: flex;
+  align-items: center;
+  width: 176px;
+  height: 78px;
+  border-radius: 22px;
+  background: rgba(10, 18, 36, 0.68);
+  border: 2px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.40);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  touch-action: none;
+}
+.bk-t-dir {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  font-weight: 900;
+  color: rgba(248, 250, 252, 0.88);
+  transition: background 70ms ease, transform 70ms ease, color 70ms ease;
+}
+.bk-t-dir-sep {
+  width: 2px;
+  height: 52%;
+  background: rgba(255, 255, 255, 0.16);
+}
+.bk-t-dir.pressed {
+  background: rgba(56, 189, 248, 0.36);
+  color: #ffffff;
+  transform: scale(0.95);
+}
+
+/* Analog Virtual Thumbstick */
+.bk-t-joy-base {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  background: rgba(10, 18, 36, 0.56);
+  border: 2px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+.bk-t-joy-base.pressed { border-color: rgba(56, 189, 248, 0.72); }
+.bk-t-joy-ring {
+  position: absolute;
+  inset: 16px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+.bk-t-joy-knob {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #7dd3fc, #0284c7 75%);
+  border: 2.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 6px 18px rgba(2, 132, 199, 0.55);
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Right-Hand Ergonomic Action Cluster */
+.bk-touch-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+.bk-touch-right-top, .bk-touch-right-bot {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.bk-t-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.28);
-  background: rgba(15, 23, 42, 0.72);
-  color: #fff;
+  background: rgba(10, 18, 36, 0.72);
+  color: #f8fafc;
   font-weight: 900;
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.05;
   touch-action: none;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  transition: transform 65ms ease, border-color 110ms ease, background 110ms ease, box-shadow 110ms ease;
+}
+.bk-t-btn small { font-size: 9px; letter-spacing: 0.5px; opacity: 0.82; margin-top: 2px; }
+.bk-t-btn.pressed { transform: scale(0.91); filter: brightness(1.18); }
+
+.bk-t-drift {
+  width: 78px;
+  height: 78px;
+  font-size: 14px;
+  background: rgba(14, 116, 144, 0.62);
+  border-color: rgba(56, 189, 248, 0.65);
+}
+.bk-t-drift.pressed { background: rgba(14, 165, 233, 0.82); }
+.bk-t-drift.tier-1 { border-color: #38bdf8; box-shadow: 0 0 22px rgba(56, 189, 248, 0.72); }
+.bk-t-drift.tier-2 { border-color: #fb923c; background: rgba(194, 65, 12, 0.74); box-shadow: 0 0 24px rgba(251, 146, 60, 0.78); }
+.bk-t-drift.tier-3 { border-color: #e879f9; background: rgba(126, 34, 206, 0.78); box-shadow: 0 0 26px rgba(232, 121, 249, 0.86); }
+.bk-t-drift.air-trick { border-color: #fde047; background: rgba(202, 138, 4, 0.82); box-shadow: 0 0 24px rgba(250, 204, 21, 0.82); }
+
+.bk-t-brake {
+  width: 62px;
+  height: 62px;
+  font-size: 12px;
+  background: rgba(153, 27, 27, 0.62);
+  border-color: rgba(248, 113, 113, 0.58);
+}
+.bk-t-brake.pressed { background: rgba(220, 38, 38, 0.84); }
+
+.bk-t-gas {
+  width: 66px;
+  height: 66px;
+  font-size: 13px;
+  background: rgba(21, 128, 61, 0.70);
+  border-color: rgba(74, 222, 128, 0.72);
+}
+.bk-t-gas.pressed { background: rgba(34, 197, 94, 0.90); }
+.bk-t-gas.bk-t-startboost {
+  width: 74px;
+  height: 74px;
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+  border-color: #fef08a;
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.75);
+  animation: bk-pulse-boost 0.75s ease-in-out infinite alternate;
+}
+.bk-t-gas.bk-t-startboost span { font-size: 10px; font-weight: 900; margin-top: 1px; }
+@keyframes bk-pulse-boost {
+  from { transform: scale(1); }
+  to { transform: scale(1.07); }
+}
+
+.bk-t-item {
+  width: 64px;
+  height: 64px;
+  background: rgba(30, 41, 59, 0.74);
+  border-color: rgba(255, 255, 255, 0.30);
+}
+.bk-t-item .bk-ti-ico { font-size: 22px; line-height: 1; }
+.bk-t-item.rolling { border-color: #fbbf24; background: rgba(161, 98, 7, 0.70); }
+.bk-t-item.ready {
+  border-color: #38bdf8;
+  background: rgba(3, 105, 161, 0.80);
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.72);
+}
+
+.bk-t-rear {
+  width: 50px;
+  height: 50px;
+  font-size: 16px;
+  background: rgba(15, 23, 42, 0.66);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.bk-t-rear small { font-size: 8px; }
+.bk-t-rear.pressed { border-color: #fde047; background: rgba(202, 138, 4, 0.75); }
+
+/* Touch Mode HUD Reflow: ZERO overlap with left/right thumb controls! */
+#bk-ui-root.bk-touch-mode .bk-speed-panel {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(14px, env(safe-area-inset-bottom));
+  min-width: 118px;
+  padding: 6px 12px;
+  border-radius: 13px;
+  text-align: center;
+  background: rgba(10, 18, 34, 0.78);
+}
+#bk-ui-root.bk-touch-mode .bk-spd-num { font-size: 24px; display: inline; }
+#bk-ui-root.bk-touch-mode .bk-spd-unit { font-size: 9px; display: inline; margin-left: 4px; margin-bottom: 0; }
+#bk-ui-root.bk-touch-mode .bk-boost-bar { height: 7px; margin-top: 4px; }
+#bk-ui-root.bk-touch-mode .bk-boost-label { font-size: 9.5px; margin-top: 3px; }
+#bk-ui-root.bk-touch-mode .bk-bark {
+  bottom: auto;
+  top: calc(max(12px, env(safe-area-inset-top)) + 44px);
+  left: max(12px, env(safe-area-inset-left));
+  max-width: min(260px, 56vw);
+  padding: 6px 10px 6px 7px;
+}
+#bk-ui-root.bk-touch-mode .bk-bark-avatar { width: 30px; height: 30px; font-size: 16px; }
+#bk-ui-root.bk-touch-mode .bk-bark-text { font-size: 11.5px; }
+#bk-ui-root.bk-touch-mode .bk-ice-badge,
+#bk-ui-root.bk-touch-mode .bk-water-badge { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 74px); font-size: 10.5px; padding: 4px 11px; }
+#bk-ui-root.bk-touch-mode .bk-shock-badge,
+#bk-ui-root.bk-touch-mode .bk-spore-badge { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 104px); font-size: 10.5px; padding: 4px 11px; }
+
+/* MOBILE PORTRAIT & NARROW SCREENS (<= 640px) */
+@media (max-width: 640px) {
+  .bk-overlay {
+    padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .bk-badge-track { font-size: 12px; padding: 6px 10px; max-width: 48vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bk-badge-track small { display: none; }
+  .bk-pill-lbl { display: none; }
+  .bk-icon-pill { padding: 7px 10px; font-size: 12.5px; }
+  .bk-top-actions { gap: 5px; }
+  .bk-step-crumbs { padding: 4px 6px; gap: 3px; }
+  .bk-crumb { font-size: 0; padding: 2px 4px; gap: 0; }
+  .bk-crumb.active { font-size: 10.5px; padding: 2px 7px; gap: 4px; }
+  .bk-crumb span { width: 16px; height: 16px; font-size: 9.5px; }
+  .bk-home-brand { padding-bottom: 0; }
+  .bk-home-sub { font-size: 12px; margin: 6px 0 8px; }
+  .bk-home-card { padding: 12px; gap: 8px; border-radius: 16px; }
+  .bk-hero-mode-btn { padding: 11px 12px; }
+  .bk-hm-ico { font-size: 24px; }
+  .bk-hm-text b { font-size: 14.5px; }
+  .bk-stage-kicker { font-size: 9.5px; letter-spacing: 1px; padding: 4px 10px; }
+  .bk-dock-card { padding: 9px 10px; }
+  .bk-dock-right { padding: 8px 9px; }
+  .bk-persona-quote { font-size: 11px; }
+  .bk-track-grid { gap: 4px; }
+  .bk-track-nm { font-size: 9px; }
+  .bk-nav-back { padding: 9px 10px !important; font-size: 11.5px !important; }
+  .bk-nav-next { padding: 9px 11px !important; font-size: 12.5px !important; }
+
+  /* HUD Portrait */
+  .bk-hud-top { gap: 5px; max-width: calc(100% - 112px); }
+  .bk-pill { padding: 5px 8px; font-size: 11.5px; border-radius: 9px; }
+  .bk-pill-track { display: none; }
+  #bk-minimap { width: 92px; height: 92px; border-radius: 12px; }
+  .bk-item-box { top: calc(max(12px, env(safe-area-inset-top)) + 36px); min-width: 92px; max-width: 126px; padding: 4px 7px; border-radius: 12px; }
+  .bk-item-icon { font-size: 22px; }
+  .bk-item-name { font-size: 9px; }
+  .bk-toast { top: calc(max(12px, env(safe-area-inset-top)) + 106px); font-size: 12px; padding: 5px 13px; max-width: 88vw; text-align: center; }
+
+  /* Portrait Touch Controls Sizing */
+  .bk-t-steer-pad { width: 134px; height: 64px; border-radius: 18px; }
+  .bk-t-dir { font-size: 22px; }
+  .bk-t-joy-base { width: 112px; height: 112px; }
+  .bk-t-joy-knob { width: 46px; height: 46px; }
+  .bk-t-drift { width: 66px; height: 66px; font-size: 12px; }
+  .bk-t-brake { width: 50px; height: 50px; font-size: 10.5px; }
+  .bk-t-gas { width: 56px; height: 56px; font-size: 11px; }
+  .bk-t-gas.bk-t-startboost { width: 62px; height: 62px; }
+  .bk-t-item { width: 54px; height: 54px; }
+  .bk-t-item .bk-ti-ico { font-size: 18px; }
+  .bk-t-rear { width: 44px; height: 44px; font-size: 14px; }
+  .bk-touch-right { gap: 6px; }
+  .bk-touch-right-top, .bk-touch-right-bot { gap: 6px; }
+  #bk-ui-root.bk-touch-mode .bk-speed-panel {
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 132px);
+    min-width: 108px;
+    padding: 5px 10px;
+  }
+  #bk-ui-root.bk-touch-mode .bk-ice-badge,
+  #bk-ui-root.bk-touch-mode .bk-water-badge { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 196px); }
+  #bk-ui-root.bk-touch-mode .bk-shock-badge,
+  #bk-ui-root.bk-touch-mode .bk-spore-badge { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 224px); }
+
+  .bk-modal-card { padding: 15px 14px; border-radius: 15px; }
+  .bk-modal-card h2 { font-size: 19px; }
+  .bk-res-row { font-size: 11.5px; padding: 6px 8px; }
+  .bk-mobile-cfg-row { grid-template-columns: 1fr; }
+}
+
+/* MOBILE LANDSCAPE COMPACT HEIGHT (e.g. iPhone / Android 844x390, 800x360) */
+@media (max-height: 520px) {
+  .bk-overlay {
+    padding: max(8px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  }
+  .bk-badge-track { font-size: 11.5px; padding: 5px 10px; }
+  .bk-badge-track small { display: none; }
+  .bk-icon-pill { padding: 5px 10px; font-size: 11.5px; }
+  .bk-step-crumbs { padding: 3px 8px; }
+  .bk-crumb { font-size: 11px; padding: 2px 6px; }
+  .bk-logo-kicker { font-size: 9px; margin-bottom: 2px; }
+  .bk-logo { font-size: clamp(24px, 5vw, 34px); }
+  .bk-home-sub { font-size: 11.5px; margin: 4px 0 6px; line-height: 1.32; }
+  .bk-home-loadout { padding: 4px 10px; font-size: 11px; }
+  .bk-home-card { width: min(320px, 46vw); padding: 10px; gap: 6px; border-radius: 14px; }
+  .bk-hero-mode-btn { padding: 9px 11px; gap: 9px; border-radius: 11px; }
+  .bk-hm-ico { font-size: 22px; }
+  .bk-hm-text b { font-size: 13.5px; }
+  .bk-hm-text small { font-size: 10px; }
+  .bk-home-sub-actions .bk-btn-ghost { padding: 6px 8px; font-size: 11px; }
+
+  .bk-stage-banner { margin-top: 0; }
+  .bk-stage-kicker { font-size: 9.5px; padding: 3px 10px; }
+  .bk-arrow-btn { width: 40px; height: 40px; font-size: 17px; top: 38%; }
+  .bk-dock { gap: 8px; grid-template-columns: minmax(210px, 0.95fr) minmax(260px, 1.15fr); }
+  .bk-dock-card { padding: 7px 9px; border-radius: 12px; }
+  .bk-dock-right { padding: 7px 9px; border-radius: 12px; }
+  .bk-persona-head { gap: 7px; margin-bottom: 3px; }
+  .bk-persona-ico { width: 28px; height: 28px; font-size: 15px; }
+  .bk-persona-name { font-size: 12.5px; }
+  .bk-persona-epithet { font-size: 10px; }
+  .bk-persona-quote { font-size: 10.5px; line-height: 1.25; }
+  .bk-inline-stats { margin-top: 4px; gap: 6px; }
+  .bk-pick-card { padding: 3px 3px; }
+  .bk-pick-ico { font-size: 14px; }
+  .bk-pick-nm { font-size: 9.5px; }
+  .bk-pick-trait { display: none; }
+  .bk-step-nav { margin-top: 5px; gap: 6px; }
+  .bk-nav-back { padding: 7px 10px !important; font-size: 11px !important; }
+  .bk-nav-next { padding: 7px 11px !important; font-size: 12px !important; }
+  .bk-record-pill { padding: 4px 9px; font-size: 10.5px; margin-top: 4px !important; }
+  .bk-track-sub { font-size: 10px; margin-top: 3px; }
+  .bk-track-btn { padding: 4px 2px; }
+  .bk-track-ico { font-size: 14px; }
+  .bk-track-nm { font-size: 9px; }
+
+  /* Landscape HUD */
+  .bk-hud-top { top: max(8px, env(safe-area-inset-top)); gap: 5px; max-width: calc(100% - 210px); }
+  .bk-pill { padding: 4px 8px; font-size: 11.5px; border-radius: 8px; }
+  .bk-pill-track { display: none; }
+  #bk-minimap { width: 84px; height: 84px; top: max(8px, env(safe-area-inset-top)); border-radius: 12px; }
+  .bk-item-box { top: max(8px, env(safe-area-inset-top)); min-width: 88px; max-width: 122px; padding: 3px 7px; border-radius: 11px; }
+  .bk-item-icon { font-size: 20px; }
+  .bk-item-name { font-size: 8.5px; }
+  .bk-toast { top: calc(max(8px, env(safe-area-inset-top)) + 56px); font-size: 12px; padding: 5px 14px; }
+  .bk-countdown { font-size: clamp(50px, 12vh, 84px); }
+
+  /* Landscape Touch Controls */
+  .bk-touch-wrap {
+    inset: auto max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .bk-t-steer-pad { width: 158px; height: 68px; border-radius: 18px; }
+  .bk-t-joy-base { width: 110px; height: 110px; }
+  .bk-t-joy-knob { width: 46px; height: 46px; }
+  .bk-t-drift { width: 70px; height: 70px; font-size: 13px; }
+  .bk-t-brake { width: 54px; height: 54px; font-size: 11px; }
+  .bk-t-gas { width: 58px; height: 58px; font-size: 12px; }
+  .bk-t-gas.bk-t-startboost { width: 66px; height: 66px; }
+  .bk-t-item { width: 56px; height: 56px; }
+  .bk-t-item .bk-ti-ico { font-size: 19px; }
+  .bk-t-rear { width: 44px; height: 44px; font-size: 14px; }
+  .bk-touch-right { gap: 7px; }
+  .bk-touch-right-top, .bk-touch-right-bot { gap: 8px; }
+
+  #bk-ui-root.bk-touch-mode .bk-speed-panel {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    min-width: 112px;
+    padding: 4px 10px;
+  }
+  #bk-ui-root.bk-touch-mode .bk-spd-num { font-size: 20px; }
+  #bk-ui-root.bk-touch-mode .bk-boost-bar { height: 6px; margin-top: 3px; }
+  #bk-ui-root.bk-touch-mode .bk-boost-label { font-size: 8.5px; }
+  #bk-ui-root.bk-touch-mode .bk-bark { top: calc(max(8px, env(safe-area-inset-top)) + 34px); }
+
+  .bk-modal-card { padding: 13px 16px; border-radius: 14px; }
+  .bk-modal-card h2 { font-size: 18px; margin-bottom: 4px; }
+  .bk-btn-primary { padding: 9px 12px; font-size: 13px; margin-top: 7px; }
+  .bk-btn-ghost { padding: 7px 10px; font-size: 12px; margin-top: 5px; }
 }
 `;

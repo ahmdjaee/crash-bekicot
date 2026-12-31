@@ -21,6 +21,7 @@ import {
   pickCharacterBark,
   QualityId,
   SaveData,
+  TouchSteerMode,
   TRACK_LIST,
   TrackId,
   VehicleDef,
@@ -104,6 +105,9 @@ export default class BekicotGameManager extends RE.Component {
   ];
   private queuedHotkeys = new Set<string>();
   private onWindowKeyDown: ((e: KeyboardEvent) => void) | null = null;
+  private onVisibilityChange: (() => void) | null = null;
+  private onTouchUnlockAudio: (() => void) | null = null;
+  private lastMobileVibrateMs = 0;
   private countdownT = 0;
   private lastCdStep = -1;
   private gasHeldEarly = false;
@@ -157,6 +161,8 @@ export default class BekicotGameManager extends RE.Component {
         onSelectVehicle: (vehicleId) => this.selectVehicle(vehicleId),
         onSelectDifficulty: (diff) => this.selectDifficulty(diff),
         onSelectQuality: (q) => this.selectQuality(q),
+        onSelectTouchSteerMode: (mode) => this.selectTouchSteerMode(mode),
+        onToggleAutoGas: (enabled) => this.toggleAutoGas(enabled),
         onStartRace: () => this.startSelectedMode(),
         onNextCupRound: () => this.advanceCupRound(),
         onResume: () => this.setPaused(false),
@@ -214,8 +220,42 @@ export default class BekicotGameManager extends RE.Component {
         }
       };
       window.addEventListener("keydown", this.onWindowKeyDown);
+
+      this.onTouchUnlockAudio = () => {
+        this.unlockAudio();
+      };
+      window.addEventListener("pointerdown", this.onTouchUnlockAudio, { passive: true });
+      window.addEventListener("touchstart", this.onTouchUnlockAudio, { passive: true });
+
+      this.onVisibilityChange = () => {
+        if (typeof document !== "undefined" && document.hidden) {
+          this.ui?.clearTouchInput();
+          if (this.phase === "racing" || this.phase === "countdown") {
+            this.setPaused(true);
+          } else {
+            this.audio.setEngineActive(false);
+          }
+        }
+      };
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
     }
     this.bootstrapAssets();
+  }
+
+  private selectTouchSteerMode(mode: TouchSteerMode) {
+    this.unlockAudio();
+    if (this.enableAudio) this.audio.playUiClick();
+    this.save.touchSteerMode = mode;
+    BekicotSave.save(this.save);
+    this.ui?.syncMenuSelection(this.save);
+  }
+
+  private toggleAutoGas(enabled: boolean) {
+    this.unlockAudio();
+    if (this.enableAudio) this.audio.playUiClick();
+    this.save.autoGas = enabled;
+    BekicotSave.save(this.save);
+    this.ui?.syncMenuSelection(this.save);
   }
 
   private triggerRumble(strong: number, weak: number, durationMs: number, priority = 1) {
@@ -223,6 +263,25 @@ export default class BekicotGameManager extends RE.Component {
     const scale = Math.min(1.2, this.effectsIntensity);
     this.gamepad.rumbleEnabled = this.enableRumble;
     this.gamepad.rumble(strong * scale, weak * scale, durationMs, priority);
+
+    // Subtle mobile tactile vibration (Android Chrome) when playing on touch controls
+    if (
+      !this.gamepad.state.connected &&
+      this.ui?.touch.active &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.vibrate === "function"
+    ) {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (priority >= 2 || now - this.lastMobileVibrateMs >= 130) {
+        this.lastMobileVibrateMs = now;
+        const ms = Math.max(12, Math.min(72, Math.round(durationMs * 0.24 * Math.max(strong, weak))));
+        try {
+          navigator.vibrate(ms);
+        } catch {
+          // ignore browser vibration restrictions
+        }
+      }
+    }
   }
 
   private async bootstrapAssets() {
@@ -646,6 +705,7 @@ export default class BekicotGameManager extends RE.Component {
     }
 
     this.ui?.setScreen("racing");
+    this.ui?.setCountdownActive(true);
     this.ui?.setCountdown("3", "#f87171");
     this.music.setDucked(false);
     if (this.enableMusic) this.music.play("race", this.track.def.id);
@@ -699,6 +759,7 @@ export default class BekicotGameManager extends RE.Component {
       this.phase = this.countdownT > 0 ? "countdown" : "racing";
       this.music.setDucked(false);
       this.ui?.setScreen("racing");
+      this.ui?.setCountdownActive(this.countdownT > 0);
     }
   }
 
@@ -822,7 +883,7 @@ export default class BekicotGameManager extends RE.Component {
     const prevT = this.countdownT;
     this.countdownT -= dt;
 
-    const pRead = this.playerCtrl?.readPlayerInput(this.ui?.touch, this.gamepad.state);
+    const pRead = this.playerCtrl?.readPlayerInput(this.ui?.touch, this.gamepad.state, true);
     const gas = !!pRead?.input.gas;
 
     if (this.countdownT > 1.35 && gas) this.gasHeldEarly = true;
@@ -847,6 +908,7 @@ export default class BekicotGameManager extends RE.Component {
 
     if (prevT > 0 && this.countdownT <= 0) {
       this.phase = "racing";
+      this.ui?.setCountdownActive(false);
       this.goLightTimer = 2.6;
       this.activeWorld?.setStartLights(0);
       this.ui?.setCountdown("GAS!", "#4ade80");
@@ -1425,9 +1487,20 @@ export default class BekicotGameManager extends RE.Component {
   }
 
   onRemoved() {
-    if (typeof window !== "undefined" && this.onWindowKeyDown) {
-      window.removeEventListener("keydown", this.onWindowKeyDown);
-      this.onWindowKeyDown = null;
+    if (typeof window !== "undefined") {
+      if (this.onWindowKeyDown) {
+        window.removeEventListener("keydown", this.onWindowKeyDown);
+        this.onWindowKeyDown = null;
+      }
+      if (this.onTouchUnlockAudio) {
+        window.removeEventListener("pointerdown", this.onTouchUnlockAudio);
+        window.removeEventListener("touchstart", this.onTouchUnlockAudio);
+        this.onTouchUnlockAudio = null;
+      }
+    }
+    if (typeof document !== "undefined" && this.onVisibilityChange) {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+      this.onVisibilityChange = null;
     }
     this.queuedHotkeys.clear();
     this.clearTrophy();

@@ -381,3 +381,52 @@ console.log("\n=== GAMEPAD / CONTROLLER VERIFICATION ===");
   gmRaw.dispose();
   console.log(`GAMEPAD VERIFIED! (Xbox 360 standard + Linux raw xpad + DualSense + analog physics + disconnect)`);
 }
+
+// --- MOBILE TOUCH CONTROLS & START BOOST VERIFICATION ---
+console.log("\n=== MOBILE TOUCH CONTROLS VERIFICATION ===");
+{
+  const ctrl = new sim.BekicotKartController();
+  const baseTouch = {
+    active: true,
+    autoGas: true,
+    left: false,
+    right: false,
+    steer: 0,
+    analogSteer: false,
+    gas: false,
+    drift: false,
+    brake: false,
+    rearView: false,
+    itemQueued: false,
+  };
+
+  // 1. During countdown with autoGas=true and NO touch.gas -> MUST NOT auto-gas (prevents mobile Engine Flood bug!)
+  const cdIdle = ctrl.readPlayerInput(baseTouch, null, true);
+  if (cdIdle.input.gas) throw new Error("Mobile auto-gas must NOT fire during 3-2-1 countdown (causes Engine Flood)!");
+
+  // 2. During countdown when tapping Start Boost touch button (touch.gas=true) -> gas MUST be true!
+  const cdBoost = ctrl.readPlayerInput({ ...baseTouch, gas: true }, null, true);
+  if (!cdBoost.input.gas) throw new Error("Mobile Start Boost tap did not activate countdown gas!");
+
+  // 3. During racing with autoGas=true -> gas automatically accelerates unless braking!
+  const raceAuto = ctrl.readPlayerInput(baseTouch, null, false);
+  if (!raceAuto.input.gas || raceAuto.input.brake) throw new Error("Mobile auto-gas did not accelerate during race!");
+  const raceBrake = ctrl.readPlayerInput({ ...baseTouch, brake: true }, null, false);
+  if (raceBrake.input.gas || !raceBrake.input.brake) throw new Error("Mobile brake did not override auto-gas!");
+
+  // 4. Manual gas mode (autoGas=false) -> only accelerates when touch.gas is held
+  const manualIdle = ctrl.readPlayerInput({ ...baseTouch, autoGas: false, gas: false }, null, false);
+  if (manualIdle.input.gas) throw new Error("Manual touch mode accelerated without gas held!");
+  const manualGas = ctrl.readPlayerInput({ ...baseTouch, autoGas: false, gas: true }, null, false);
+  if (!manualGas.input.gas) throw new Error("Manual touch gas button failed!");
+
+  // 5. Analog virtual joystick steering + drift + rearView + itemQueued
+  const joyTouch = { ...baseTouch, steer: -0.62, analogSteer: true, drift: true, rearView: true, itemQueued: true };
+  const joyRead = ctrl.readPlayerInput(joyTouch, null, false);
+  if (Math.abs(joyRead.input.steer - (-0.62)) > 0.001 || !joyRead.input.analogSteer || !joyRead.input.drift || !joyRead.rearView || !joyRead.useItem) {
+    throw new Error(`Mobile virtual joystick/action read failed: ${JSON.stringify(joyRead)}`);
+  }
+  if (joyTouch.itemQueued) throw new Error("touch.itemQueued was not consumed after readPlayerInput!");
+
+  console.log("MOBILE TOUCH VERIFIED! (countdown anti-flood + start boost + auto/manual gas + analog joystick + rearView + item)");
+}
