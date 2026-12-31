@@ -1,7 +1,8 @@
 # Dependencies & build outputs
 node_modules/
 Build/
-dist/
+dist/*
+!dist/engine-bundle.js
 
 # Local AI experiment weights, clones, superseded scripts & render previews
 scripts/hunyuan/

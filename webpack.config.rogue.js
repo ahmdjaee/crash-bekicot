@@ -138,7 +138,10 @@ if (process.env.NODE_ENV === "production") {
       }
     }),
 
-    new webpack.IgnorePlugin(/^\.\/locale$/, /moment$/),
+    new webpack.IgnorePlugin({
+      resourceRegExp: /^\.\/locale$/,
+      contextRegExp: /moment$/,
+    }),
     
     new webpack.LoaderOptionsPlugin({
       minimize: false
