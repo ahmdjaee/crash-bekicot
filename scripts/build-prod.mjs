@@ -78,7 +78,20 @@ fs.writeFileSync(
   })
 );
 
-// 5. Write clean standalone production index.html
+// 5. Write standalone PWA Web App Manifest (requests Landscape Fullscreen on mobile!)
+const manifestJson = {
+  name: "Crash Bekicot – 3D Kart Racing",
+  short_name: "Crash Bekicot",
+  description: "Balap kart 3D semi-realistis dengan 4 karakter bekicot, 6 kendaraan, dan 5 lintasan bioma.",
+  start_url: "./",
+  display: "fullscreen",
+  orientation: "landscape",
+  background_color: "#081224",
+  theme_color: "#081224",
+};
+fs.writeFileSync(path.join(BUILD_DIR, "manifest.webmanifest"), JSON.stringify(manifestJson, null, 2));
+
+// 6. Write clean standalone production index.html (NO RE.Input.touch.init() which calls touchstart.preventDefault() and kills mobile taps!)
 const prodHtml = `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -89,8 +102,9 @@ const prodHtml = `<!DOCTYPE html>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Crash Bekicot">
+  <link rel="manifest" href="./manifest.webmanifest">
   <title>Crash Bekicot – 3D Kart Racing (Rogue Engine Edition)</title>
-  <meta name="description" content="Balap kart 3D semi-realistis buatan Indonesia dengan 5 lintasan bioma (termasuk Ngarai Tirta dengan jembatan, terowongan, dan sungai), 4 kart bekicot 3D Blender, drift 3-tier, Air Trick 360°, item tempur, dan Kejuaraan Pulau Bekicot.">
+  <meta name="description" content="Balap kart 3D semi-realistis buatan Indonesia dengan 5 lintasan bioma (termasuk Ngarai Tirta dengan jembatan, terowongan, dan sungai), 4 karakter bekicot 3D Blender, 6 kart PBR, drift 3-tier, Air Trick 360°, item tempur, dan Kejuaraan Pulau Bekicot.">
   <style>
     html, body, #rogue-app {
       margin: 0;
@@ -105,9 +119,12 @@ const prodHtml = `<!DOCTYPE html>
       -webkit-touch-callout: none;
       -webkit-tap-highlight-color: transparent;
       overscroll-behavior: none;
-      touch-action: none;
+      touch-action: manipulation;
       background: #081224;
       overflow: hidden;
+    }
+    #rogue-canvas {
+      touch-action: none;
     }
   </style>
 </head>
@@ -124,7 +141,8 @@ const prodHtml = `<!DOCTYPE html>
       const THREE = window["three"];
       RE.Input.mouse.init();
       RE.Input.keyboard.init();
-      RE.Input.touch.init();
+      // Do NOT call RE.Input.touch.init(): Rogue Engine calls e.preventDefault() on #rogue-app touchstart,
+      // which blocks all DOM button taps, sliders, and modal scrolling on mobile! Crash Bekicot handles multi-touch natively.
 
       const res = await fetch("./scene-config.json");
       const { appConfig, sceneJson, assetPaths, namedPrefabUUIDs, namedModelUUIDs } = await res.json();

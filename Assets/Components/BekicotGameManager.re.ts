@@ -778,6 +778,12 @@ export default class BekicotGameManager extends RE.Component {
     if (this.phase === "loading") return;
 
     this.ui?.tickOverlay(dt);
+    if (this.ui?.isPortraitBlocked()) {
+      if (this.phase === "racing" || this.phase === "countdown") {
+        this.setPaused(true);
+      }
+      return;
+    }
     if (gp.hasActiveInput) {
       this.unlockAudio();
       this.ui?.setInputMode("gamepad");

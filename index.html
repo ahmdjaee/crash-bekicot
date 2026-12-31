@@ -25,9 +25,12 @@
       -webkit-touch-callout: none;
       -webkit-tap-highlight-color: transparent;
       overscroll-behavior: none;
-      touch-action: none;
+      touch-action: manipulation;
       background-color: #081224;
       overflow: hidden;
+    }
+    #rogue-canvas {
+      touch-action: none;
     }
   </style>
 </head>
@@ -61,7 +64,7 @@
 
       RE.Input.mouse.init();
       RE.Input.keyboard.init();
-      RE.Input.touch.init();
+      // Native mobile multi-touch is handled by BekicotUI (RE.Input.touch.init() blocks mobile DOM clicks via touchstart.preventDefault).
 
       const res = await fetch("/getScenePlayerConfig");
       const {appConfig, sceneJson, assetPaths, namedPrefabUUIDs, namedModelUUIDs} = await res.json();

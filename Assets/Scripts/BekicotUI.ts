@@ -106,6 +106,7 @@ export class BekicotUI {
   private helpEl!: HTMLDivElement;
   private settingsEl!: HTMLDivElement;
   private confirmRestartEl!: HTMLDivElement;
+  private rotateOverlayEl!: HTMLDivElement;
   private stepHomeEl!: HTMLElement;
   private stepCharEl!: HTMLElement;
   private stepVehEl!: HTMLElement;
@@ -223,6 +224,8 @@ export class BekicotUI {
   private onContextMenuBlock: ((e: Event) => void) | null = null;
   private onTouchWindowBlur: (() => void) | null = null;
   private onFsChange: (() => void) | null = null;
+  private onOrientationResize: (() => void) | null = null;
+  private portraitBlocked = false;
   private steerPointerId: number | null = null;
   private joyPointerId: number | null = null;
   private btnPointers = new Map<string, number>();
@@ -263,6 +266,15 @@ export class BekicotUI {
     container.querySelector("#bk-ui-root")?.remove();
     document.querySelector("#bk-ui-style")?.remove();
 
+    // Ensure Rogue UI container sits above canvas and NEVER lets Rogue Engine's ontouchstart.preventDefault() kill mobile taps!
+    container.style.zIndex = "30";
+    const appEl = document.getElementById("rogue-app");
+    if (appEl) {
+      appEl.ontouchstart = null;
+      appEl.ontouchmove = null;
+      appEl.ontouchend = null;
+    }
+
     this.styleEl = document.createElement("style");
     this.styleEl.id = "bk-ui-style";
     this.styleEl.textContent = UI_CSS;
@@ -286,6 +298,7 @@ export class BekicotUI {
     this.wireEvents();
     this.syncMenuSelection(save);
     this.syncTouchLayout();
+    this.updateOrientationState();
   }
 
   private buildHTML(save: SaveData): string {
@@ -681,6 +694,18 @@ export class BekicotUI {
           </div>
         </div>
       </div>
+
+      <!-- MOBILE LANDSCAPE ENFORCEMENT OVERLAY -->
+      <div id="bk-rotate-overlay" class="bk-rotate-overlay bk-hidden" role="dialog" aria-modal="true">
+        <div class="bk-rotate-card">
+          <div class="bk-rotate-icon" aria-hidden="true">
+            <div class="bk-phone-frame"><span></span></div>
+          </div>
+          <h2>Putar HP ke Mode Landscape</h2>
+          <p><b>Crash Bekicot</b> dirancang dalam mode layar mendatar (<b>landscape</b>) agar lintasan 3D dan kontrol sentuh lebih lega.</p>
+          <button id="bk-rotate-fs" class="bk-btn-primary" type="button">⛶ Buka Mode Landscape (Layar Penuh)</button>
+        </div>
+      </div>
     `;
   }
 
@@ -695,6 +720,7 @@ export class BekicotUI {
     this.helpEl = this.root.querySelector("#bk-help")!;
     this.settingsEl = this.root.querySelector("#bk-settings")!;
     this.confirmRestartEl = this.root.querySelector("#bk-confirm-restart")!;
+    this.rotateOverlayEl = this.root.querySelector("#bk-rotate-overlay")!;
     this.stepHomeEl = this.root.querySelector("#bk-step-home")!;
     this.stepCharEl = this.root.querySelector("#bk-step-character")!;
     this.stepVehEl = this.root.querySelector("#bk-step-vehicle")!;
@@ -930,6 +956,7 @@ export class BekicotUI {
     this.root.querySelector("#bk-btn-mute")?.addEventListener("click", () => this.actions.onToggleMute());
     this.root.querySelector("#bk-btn-fs")?.addEventListener("click", () => this.toggleFullscreen());
     this.root.querySelector("#bk-p-fs")?.addEventListener("click", () => this.toggleFullscreen());
+    this.root.querySelector("#bk-rotate-fs")?.addEventListener("click", () => this.enterLandscapeFullscreen());
     this.root.querySelector("#bk-btn-settings")?.addEventListener("click", () => this.setSettingsOpen(true));
     this.root.querySelector("#bk-settings-mute")?.addEventListener("click", () => this.actions.onToggleMute());
     this.root.querySelector("#bk-settings-close")?.addEventListener("click", () => this.setSettingsOpen(false));
@@ -955,9 +982,18 @@ export class BekicotUI {
     this.onTouchWindowBlur = () => this.clearTouchInput();
     window.addEventListener("blur", this.onTouchWindowBlur);
 
-    this.onFsChange = () => this.syncFullscreenButton();
+    this.onFsChange = () => {
+      this.syncFullscreenButton();
+      this.updateOrientationState();
+    };
     document.addEventListener("fullscreenchange", this.onFsChange);
     this.syncFullscreenButton();
+
+    this.onOrientationResize = () => {
+      this.updateOrientationState();
+    };
+    window.addEventListener("resize", this.onOrientationResize, { passive: true });
+    window.addEventListener("orientationchange", this.onOrientationResize, { passive: true });
 
     this.root.querySelector("#bk-p-resume")?.addEventListener("click", () => this.actions.onResume());
     this.root.querySelector("#bk-p-restart")?.addEventListener("click", () => this.actions.onRestart());
@@ -1157,12 +1193,49 @@ export class BekicotUI {
     });
   }
 
+  public isPortraitBlocked(): boolean {
+    return this.portraitBlocked;
+  }
+
+  public updateOrientationState() {
+    if (typeof window === "undefined") return;
+    const isPortrait = window.innerHeight > window.innerWidth + 10;
+    const shouldBlock = this.isTouchCapable && isPortrait;
+    this.portraitBlocked = shouldBlock;
+    this.rotateOverlayEl?.classList.toggle("bk-hidden", !shouldBlock);
+    if (shouldBlock) {
+      this.clearTouchInput();
+    }
+  }
+
+  public async enterLandscapeFullscreen() {
+    try {
+      const docEl = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      const isFs = !!(document.fullscreenElement || doc.webkitFullscreenElement);
+      if (!isFs) {
+        if (docEl.requestFullscreen) await docEl.requestFullscreen();
+        else if (docEl.webkitRequestFullscreen) await docEl.webkitRequestFullscreen();
+      }
+      const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+      if (orient && typeof orient.lock === "function") {
+        await orient.lock("landscape");
+      }
+    } catch {
+      // Fallback on iOS Safari / locked orientation: prompt user to rotate physically
+      this.showToast("📱 Putar HP Anda ke posisi mendatar (Landscape)", 2.2, "#0284c7");
+    }
+    this.syncFullscreenButton();
+    this.updateOrientationState();
+  }
+
   public enableTouchMode() {
     this.isTouchCapable = true;
     this.touch.active = true;
     this.inputMode = "touch";
     this.root.classList.add("bk-touch-mode");
     this.syncTouchLayout();
+    this.updateOrientationState();
     this.refreshInputPrompts();
   }
 
@@ -2313,6 +2386,11 @@ export class BekicotUI {
       document.removeEventListener("fullscreenchange", this.onFsChange);
       this.onFsChange = null;
     }
+    if (this.onOrientationResize) {
+      window.removeEventListener("resize", this.onOrientationResize);
+      window.removeEventListener("orientationchange", this.onOrientationResize);
+      this.onOrientationResize = null;
+    }
     this.root.remove();
     this.styleEl.remove();
   }
@@ -2337,6 +2415,8 @@ const UI_CSS = `
   -webkit-tap-highlight-color: transparent;
 }
 #bk-ui-root button { touch-action: manipulation; }
+#bk-ui-root input[type="range"] { touch-action: pan-x; }
+.bk-modal-card, .bk-help-card { touch-action: pan-y; }
 .bk-hidden { display: none !important; }
 
 /* LOADING */
@@ -3240,6 +3320,73 @@ const UI_CSS = `
 @keyframes bk-fall {
   0% { transform: translateY(-20px) rotate(0deg); opacity: 1; }
   100% { transform: translateY(110vh) rotate(680deg); opacity: 0.6; }
+}
+
+/* MOBILE LANDSCAPE ENFORCEMENT OVERLAY */
+.bk-rotate-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  background: radial-gradient(circle at 50% 35%, rgba(12, 74, 110, 0.96), rgba(8, 18, 36, 0.98) 72%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.bk-rotate-card {
+  width: min(360px, 100%);
+  text-align: center;
+  background: rgba(15, 23, 42, 0.90);
+  border: 1.5px solid rgba(56, 189, 248, 0.42);
+  border-radius: 22px;
+  padding: 24px 20px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
+}
+.bk-rotate-card h2 {
+  margin: 12px 0 8px;
+  font-size: 21px;
+  font-weight: 900;
+  color: #fde047;
+}
+.bk-rotate-card p {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+.bk-rotate-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 76px;
+}
+.bk-phone-frame {
+  width: 38px;
+  height: 64px;
+  border: 3px solid #38bdf8;
+  border-radius: 9px;
+  position: relative;
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.35);
+  animation: bk-rotate-phone 2.2s ease-in-out infinite;
+}
+.bk-phone-frame span {
+  position: absolute;
+  bottom: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 12px;
+  height: 3px;
+  border-radius: 99px;
+  background: #38bdf8;
+}
+@keyframes bk-rotate-phone {
+  0%, 18% { transform: rotate(0deg); }
+  48%, 72% { transform: rotate(-90deg); }
+  100% { transform: rotate(0deg); }
 }
 
 /* PRO MULTI-TOUCH CONTROLS & MOBILE HUD REFLOW */
